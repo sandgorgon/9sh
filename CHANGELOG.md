@@ -8,6 +8,17 @@ once a first tagged release is cut.
 
 ## [Unreleased]
 
+## [0.16.1] - 2026-11-29
+
+### Fixed
+
+- In the TUI, keys sent as multi-byte escape sequences (arrows,
+  Home/End, function keys) no longer risk arriving as `Esc` plus stray
+  characters when the terminal splits a sequence across two reads,
+  which is common behind Windows ConPTY (WSL under Windows Terminal).
+  Terminal capability probing at startup, which this also affected,
+  now works too. Both come from upgrading tui to v0.14.0.
+
 ## [0.16.0] - 2026-11-17
 
 ### Added

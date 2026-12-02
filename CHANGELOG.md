@@ -8,6 +8,8 @@ once a first tagged release is cut.
 
 ## [Unreleased]
 
+## [0.16.2] - 2026-12-01
+
 ### Fixed
 
 - In the TUI, colors now work under WSL in Windows Terminal. Before,

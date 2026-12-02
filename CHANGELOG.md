@@ -8,6 +8,14 @@ once a first tagged release is cut.
 
 ## [Unreleased]
 
+### Fixed
+
+- In the TUI, colors now work under WSL in Windows Terminal. Before,
+  the terminal dropped every truecolor change, so the screen could show
+  stale or missing colors. Programs run full screen (`%less` and the
+  like) that set foreground and background colors in one sequence now
+  show both correctly too. Both come from upgrading tui to v0.14.1.
+
 ## [0.16.1] - 2026-11-29
 
 ### Fixed

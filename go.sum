@@ -2,5 +2,5 @@ github.com/sandgorgon/9auth v0.1.0 h1:5NjVw6Y+FB6O2+s68AQxYZPdeBIXr5nSa9x6sEl7mr
 github.com/sandgorgon/9auth v0.1.0/go.mod h1:vdzC+3OvvLLSMwWp9q9nCor7z6JYiNIIqvw3ciKVCbg=
 github.com/sandgorgon/9p v0.10.0 h1:mVo3r4vZq/OmOEW5exPWTc3cwILkj1KPxyvr7KaT3mc=
 github.com/sandgorgon/9p v0.10.0/go.mod h1:2Nb790mCwWAbRdWWtH3hCTCqfq8ETAN8DmPZvuC79is=
-github.com/sandgorgon/tui v0.14.0 h1:rrPIn1OJ6cKXLrJ00x0Ob7edlCHyqfAqriylwhrMeTY=
-github.com/sandgorgon/tui v0.14.0/go.mod h1:QUNbbETUCwWwSt1Ht6NMmPexXyCa5uKsP1OAVZ03SYo=
+github.com/sandgorgon/tui v0.14.1 h1:WptSAb95dnRN2qC33Z2O3B7lNEskOM9TUKlcVnaAyUI=
+github.com/sandgorgon/tui v0.14.1/go.mod h1:QUNbbETUCwWwSt1Ht6NMmPexXyCa5uKsP1OAVZ03SYo=

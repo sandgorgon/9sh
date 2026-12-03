@@ -897,6 +897,32 @@ func TestToIntToFloat(t *testing.T) {
 	}
 }
 
+func TestToStr(t *testing.T) {
+	cases := []struct{ src, want string }{
+		{`to_str(42)`, "42"},
+		{`to_str(3.5)`, "3.5"},
+		{`to_str(true)`, "true"},
+		{`to_str("already")`, "already"}, // unquoted, passed through
+		{`42 | to_str`, "42"},
+		{`to_str(1) + "x"`, "1x"},
+	}
+	for _, c := range cases {
+		v := run(t, c.src)
+		s, ok := v.(value.String)
+		if !ok || string(s) != c.want {
+			t.Errorf("%s = %#v, want String %q", c.src, v, c.want)
+		}
+	}
+	// Must agree with format("{}", v) for every kind, compound ones included.
+	for _, lit := range []string{`42`, `3.5`, `"s"`, `[1, "a", [2]]`, `{a: 1, b: "x"}`, `/tmp/x`} {
+		a := run(t, "to_str("+lit+")")
+		b := run(t, `format("{}", `+lit+")")
+		if !value.Equal(a, b) {
+			t.Errorf("to_str(%s) = %#v, format gives %#v", lit, a, b)
+		}
+	}
+}
+
 func TestErrCheckAborts(t *testing.T) {
 	err := runErr(t, `error("boom")?`)
 	if err.Error() != "boom" {

@@ -92,6 +92,7 @@ func init() {
 		"lower":         biLower,
 		"to_int":        biToInt,
 		"to_float":      biToFloat,
+		"to_str":        biToStr,
 		"round":         biRound,
 		"format_time":   biFormatTime,
 		"humanize_time": biHumanizeTime,
@@ -1148,6 +1149,20 @@ func biToFloat(args []value.Value) (value.Value, error) {
 	default:
 		return nil, fmt.Errorf("to_float: expected a string, int, or float, got %s", v.Kind())
 	}
+}
+
+// biToStr is format("{}", v) without the template: the value's own
+// String() form, so a String comes back as-is (unquoted), exactly what
+// format would interpolate. The to_int/to_float/to_json sibling for
+// "give me this as text".
+func biToStr(args []value.Value) (value.Value, error) {
+	if len(args) != 1 {
+		return nil, fmt.Errorf("to_str: expected exactly 1 argument, got %d", len(args))
+	}
+	if s, ok := args[0].(value.String); ok {
+		return s, nil
+	}
+	return value.String(args[0].String()), nil
 }
 
 // biRound rounds n to the given number of decimal places, half-away-

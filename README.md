@@ -455,7 +455,8 @@ can jump to what you need instead of reading it as one wall of text:
   (a fixed-width column, a separator rule) rather than free-text
   templating, which is what `format` is for. `contains`/`index_of` work
   on a `List`/`Table` too (element equality), not just a substring
-  check. `to_int(str)`/`to_float(str)` parse a String into a number —
+  check. `to_str(value)` turns any value into a String, the same text
+  `format("{}", value)` gives. `to_int(str)`/`to_float(str)` parse a String into a number —
   otherwise there'd be no way to do arithmetic on a script's own `args`,
   which are always `String`; an unparseable input is an `ErrorVal`, not
   a hard error. `round(places, number)` rounds to a fixed number of
@@ -771,14 +772,14 @@ below is built into 9sh: press `?` at an empty prompt any time.
 |---|---|
 | `Enter` | Submit, or keep editing if brackets are still open |
 | `Tab` | Complete the identifier before the cursor (variables, builtins, keywords) — right after a `%` sigil, an external command name from `PATH`, or for a path-form name (`%./`, `%../`, `%/`) directories and executables from the real filesystem, relative ones against `cd()`'s directory; inside a bare `Path` literal, entries from both the real filesystem and the attached namespace, merged — fills the longest common match, cycles through candidates on repeated `Tab` |
-| Ctrl+R | Reverse history search (bash's reverse-i-search) — type to search, `Enter` runs the match immediately, `Esc` loads it into the input line without running it, repeated Ctrl+R searches further back |
+| Ctrl+R | Reverse history search (bash's reverse-i-search) — type to search, `Enter` runs the match immediately, `Esc` loads it into the input line without running it; `↑` (or Ctrl+R again) steps to an older match, `↓` to a newer one |
 | `←`/`→`, Ctrl+`←`/`→` | Move the cursor by character / by word |
 | `Home`/`End`, Ctrl+A/Ctrl+E | Jump to the start/end of the current line |
 | `Backspace`/`Delete` | Delete before/after the cursor |
 | Ctrl+W | Delete the word before the cursor |
 | Ctrl+U / Ctrl+K | Delete to line start / delete to line end |
 | Ctrl+L | Clear the transcript (bash/zsh/readline convention) — history (Up/Down, Ctrl-R) is untouched; `history_clear()` clears that separately |
-| `↑`/`↓` | Recall previous/next submitted input (only outside a multi-line continuation) |
+| `↑`/`↓` | Move between the lines of a multi-line input; from its first/last line, recall the previous/next submitted input (a recalled multi-line entry is walked line by line on the way past it) |
 | `PageUp`/`PageDown`, mouse wheel | Scroll the transcript, independent of the input line |
 | Ctrl+C | Copy the whole transcript — or, while a foreground `%cmd` or kyu evaluation (e.g. `while true {}`) is still running, interrupt it instead |
 | Alt+C | Copy only what's currently visible on screen |
@@ -814,10 +815,8 @@ color). Once submitted, an input line is shown plain. Results use the
 same colors, except a plain string result or a `%cmd`'s raw output,
 which stay plain.
 
-No undo/redo, and no multi-line-aware history recall (Up/Down inside
-an open multi-line continuation navigate lines, not history) —
-deliberate scope cuts for a REPL input line, not a general text
-editor.
+No undo/redo — a deliberate scope cut for a REPL input line, not a
+general text editor.
 
 History (Up/Down, Ctrl+R) is also reachable from kyu itself: `history()`
 returns it as a `Table` (`index`, `text`), pipeable like `vars()`/`ps()`;

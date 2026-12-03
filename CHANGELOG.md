@@ -8,6 +8,8 @@ once a first tagged release is cut.
 
 ## [Unreleased]
 
+## [0.21.0] - 2026-12-03
+
 ### Added
 
 - `hosts_run(hosts, { ... })`: runs a block on every host at once and

@@ -471,7 +471,21 @@ func ListenWithRootPerms(ctx context.Context, addr string, fs server.FileSystem,
 	return listen(ctx, id, authorized, roots, addr, fs)
 }
 
+// Logf, if set, receives one line per peer that connects to a Listen
+// listener or is refused by it — what `9sh -serve` prints, so a host's
+// owner can see who got in and why someone didn't. Set it before
+// listening; nil (the default) logs nothing.
+var Logf func(format string, args ...any)
+
+func logf(format string, args ...any) {
+	if Logf != nil {
+		Logf(format, args...)
+	}
+}
+
 func listen(ctx context.Context, id *auth.Identity, authorized auth.AuthorizedPeers, rootPerms map[string]auth.AuthorizedPeers, addr string, fs server.FileSystem) (net.Listener, error) {
+	// A refused peer is logged by ConnContext below, as a failed
+	// handshake whose error names its fingerprint.
 	tlsCfg := id.ServerTLSConfig(func(fp string) bool {
 		return authorized.Allows(fp, auth.PermRead)
 	})
@@ -497,6 +511,7 @@ func listen(ctx context.Context, id *auth.Identity, authorized auth.AuthorizedPe
 			// error on the connection and tears it down without ever
 			// reaching FS.Attach.
 			if err := tc.HandshakeContext(connCtx); err != nil {
+				logf("refused connection from %s: %v", c.RemoteAddr(), err)
 				return connCtx
 			}
 			state := tc.ConnectionState()
@@ -507,6 +522,7 @@ func listen(ctx context.Context, id *auth.Identity, authorized auth.AuthorizedPe
 			if err != nil {
 				return connCtx
 			}
+			logf("peer %s connected from %s (%s)", fp, c.RemoteAddr(), authorized[fp])
 			return context.WithValue(connCtx, peerFPKey{}, fp)
 		},
 	}

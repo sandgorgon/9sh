@@ -89,6 +89,7 @@ and `attach()`, host paths).
 | `-listen-root PATH` | With `-listen`: serve only `PATH`, as the peer's `/` |
 | `-listen-ro` | With `-listen`: peers can read but never change anything |
 | `-listen-unix PATH` | Serve this namespace on a Unix socket, to your own user only |
+| `-serve` | No prompt: start up as usual, then only serve on `-listen`/`-listen-unix`, logging to stderr, until SIGINT/SIGTERM |
 | `-fingerprint` | Print this install's identity fingerprint, for a host's `authorized-peers` |
 | `-version` | Print the version |
 
@@ -578,9 +579,13 @@ through the whole setup. In short, once per host:
    `propose` also writes files and runs programs, but can't delete or
    rename; `write` is everything). The host reads this file when its
    9sh starts.
-2. **Start 9sh on the host** with `9sh -listen :2049`, in a terminal
-   that stays open. There's no server-only mode yet; with no terminal,
-   `sleep infinity | 9sh -listen :2049 -repl > log 2>&1 &` keeps it up.
+2. **Start 9sh on the host** with `9sh -serve -listen :2049`: no
+   prompt, it only serves, logging the host's fingerprint, each peer
+   that connects or is refused, and shutdown (SIGINT/SIGTERM, which
+   also kills its running jobs; SIGHUP is ignored and stdin never read).
+   The guide shows how to keep it running with only your own user
+   (`nohup`, tmux, cron) or as a systemd user service. Plain `9sh -listen :2049`
+   in a terminal you keep open serves the same way, with a prompt.
 3. **Dial it with its fingerprint** (`9sh -fingerprint` run *on the
    host*): `bind dial("otherhost:2049", "<its fingerprint>"), /n/otherhost`.
    9sh checks the host presents exactly that and remembers it in
@@ -759,8 +764,8 @@ doesn't exist.
 
 ## Startup sequence
 
-Every mode (the interactive TUI, the plain `-repl`, or a script) shares
-one bootstrap, in this order, before any of your own code runs:
+Every mode (the interactive TUI, the plain `-repl`, a script, or
+`-serve`) shares one bootstrap, in this order, before any of your own code runs:
 
 1. `/jobs` is bound (the job manager).
 2. `/local` is bound — `dirfs` over the real directory 9sh was launched

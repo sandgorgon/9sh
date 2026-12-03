@@ -8,6 +8,21 @@ once a first tagged release is cut.
 
 ## [Unreleased]
 
+### Added
+
+- `9sh -serve`: server mode. With `-listen` and/or `-listen-unix`, 9sh
+  starts up as usual (config, dotfiles, binds), then has no prompt and
+  only serves. It logs to stderr: the host's fingerprint and how to dial
+  it, a warning when no peer is authorized, and each peer that connects
+  (with its permission) or is refused. SIGINT or SIGTERM stops it,
+  closing its listeners (removing the Unix socket file) and killing its
+  running jobs; SIGHUP is ignored and stdin is never read, so it runs
+  under systemd, nohup or `&`. The guide shows both ways to keep it
+  running: with only your own user (`nohup`, tmux, a cron `@reboot`
+  line), and as a systemd user service.
+  Before, a host had to keep a 9sh prompt open, or feed `-repl` a stdin
+  that never ended.
+
 ## [0.19.0] - 2026-12-02
 
 ### Added

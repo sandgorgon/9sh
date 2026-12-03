@@ -19,7 +19,7 @@ the real binary (not just written prose). Run any of them directly:
 | `04_strings_and_formatting.ky` | `split`/`trim`/`join`/`contains`/`starts_with`/`ends_with`/`index_of`, `pad_left`/`pad_right`/`repeat`/`len`, `to_int`/`to_str`, `format`, turning a `%cmd`'s output into text |
 | `05_control_flow_and_closures.ky` | `while`/`break`/`continue`, self-recursive closures, default parameters, `error()`/`?`, errors-as-values in a pipeline |
 | `06_env_and_kyu_vars.ky` | `getenv`/`setenv`/`unsetenv` (real `/env` files), `vars()`/`unset()` (plain kyu variables) |
-| `07_remote_and_local_namespaces.ky` | `dir()`, `join_path`/`path`/`Path + String`, `dial()`'s graceful-failure behavior — plus a commented sketch of working on another machine: authorizing it, `dial` with a fingerprint, `bind`, `@host{}`/`@(expr){}` (including a list of hosts), a detachable `&pty` session, `ps(/n/host/jobs)` and re-attaching by path |
+| `07_remote_and_local_namespaces.ky` | `dir()`, `join_path`/`path`/`Path + String`, `dial()`'s graceful-failure behavior — plus a commented sketch of working on another machine: authorizing it, `dial` with a fingerprint, `bind`, `@host{}`/`@(expr){}` (including a list of hosts), a detachable `&pty` session, `ps(/n/host/jobs)`, re-attaching by path, and `hosts_run` across many hosts |
 | `08_script_args_and_file_ops.ky` | a script's own `args`, `cp`/`mv`/`rm`/`find`, and `cp`/`mv` *into* an existing directory |
 | `09_namespace_introspection_and_safety.ky` | `write`/`append`, read-only binds (`bind ..., ro`), `binds()`, `which_bind()`, `dev` on `ls`/`stat`, `bind_log()`, `in_ns { ... }`, `source()` |
 | `10_regex_and_collections.ky` | `match`/`capture`/`replace_re`, `range`, `zip`, `keys`/`values` |

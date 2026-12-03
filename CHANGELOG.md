@@ -8,6 +8,21 @@ once a first tagged release is cut.
 
 ## [Unreleased]
 
+## [0.21.0] - 2026-12-03
+
+### Added
+
+- `hosts_run(hosts, { ... })`: runs a block on every host at once and
+  returns one row per host, in order: `host`, `ok`, `exit_code`,
+  `output`, `error`. A host is a bound name (`"web1"`), a mount `Path`,
+  or an address dialed just for the call (`"web1:2049"`). An unreachable
+  or unbound host is a row with `ok: false`; the others still run. It
+  works in a private copy of the namespace, so hosts it dialed and binds
+  the block made are gone afterwards. `false` as a third argument runs
+  one host at a time, in your own scope; in parallel each host gets its
+  own copy of your variables. The block can take the host as a
+  parameter. Fullscreen programs are refused inside it.
+
 ## [0.20.0] - 2026-12-02
 
 ### Added

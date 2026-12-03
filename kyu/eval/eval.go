@@ -60,6 +60,9 @@ func NewGlobalEnv(namespace *ns.Namespace) *Env {
 	// attach needs the calling Env (for PassthroughBlocked's "not inside
 	// the TUI yet" guard) — same closure-capture shape as cd/checkout
 	// above. See attach.go's biAttach doc comment.
+	env.Define("hosts_run", &Builtin{Name: "hosts_run", Fn: func(args []value.Value) (value.Value, error) {
+		return biHostsRun(env, args)
+	}})
 	env.Define("dial", &Builtin{Name: "dial", Fn: func(args []value.Value) (value.Value, error) {
 		return biDial(env, args)
 	}})

@@ -30,7 +30,7 @@ var referenceSections = []struct {
 	{"Inspecting the namespace", "What is bound where, and how it got that way.",
 		[]string{"binds", "bind_log", "which_bind"}},
 	{"Remote hosts", "Reaching another 9sh and running things there.",
-		[]string{"dial", "@host"}},
+		[]string{"dial", "@host", "hosts_run"}},
 	{"Running programs and jobs", "External commands, background jobs, and terminals.",
 		[]string{"%cmd", "native_programs", "&", "&pty", "wait", "ps", "attach", "exit_code", "cd", "pwd", "host", "exit", "quit"}},
 	{"Variables and environment", "kyu variables and the /env files.",

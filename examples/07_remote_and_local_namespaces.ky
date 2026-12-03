@@ -47,6 +47,10 @@ dial_failed := !maybe_peer
 #   ps(/n/buildbox/jobs)                      # buildbox's jobs
 #   attach(/n/buildbox/jobs/3)                # back in, by path
 #
+# On many hosts at once, one row each (host, ok, exit_code, output, error):
+#
+#   hosts_run(["web1", "web2", "db1:2049"], { %uptime }) | where { |r| !r.ok }
+#
 # A program run there gets buildbox's environment and directory, not
 # this session's. docs/guide.md, section 10, walks through all of it.
 #

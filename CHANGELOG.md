@@ -8,6 +8,24 @@ once a first tagged release is cut.
 
 ## [Unreleased]
 
+## [0.17.0] - 2026-12-02
+
+### Added
+
+- `to_str(value)` turns any value into a String, the same text
+  `format("{}", value)` gives (a String comes back unchanged). Works
+  in a pipe too: `42 | to_str`.
+- In the TUI, after Ctrl+R, Up steps to an older match and Down to a
+  newer one. Ctrl+R again still goes older; before, there was no way
+  back to a newer match.
+
+### Fixed
+
+- In the TUI, Up and Down no longer get stuck on a multi-line history
+  entry. Before, once Up recalled one, neither key did anything. Up and
+  Down now move between the lines of a multi-line input, and recall
+  history only from its first or last line.
+
 ## [0.16.2] - 2026-12-01
 
 ### Fixed

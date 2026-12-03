@@ -374,17 +374,84 @@ func TestKyuReplHistoryDraftRestoredOnDown(t *testing.T) {
 	}
 }
 
-func TestKyuReplHistoryDisabledMidMultilineInput(t *testing.T) {
+// Mid continuation, Up first moves to the earlier line; only from the
+// first line does it recall history, and Down brings the draft back.
+func TestKyuReplUpMovesLinesBeforeHistoryMidContinuation(t *testing.T) {
 	w := newTestReplWidget(t)
 	sendRunes(w, "1")
 	sendEnter(w)
 	sendRunes(w, "if true {")
-	sendEnter(w) // still open (bracket depth > 0) -- w.input now contains a real '\n'
+	sendEnter(w) // still open: w.input is "if true {\n", cursor on the empty second line
 
-	before := w.input
+	draft := w.input
 	sendKey(w, input.KeyUp)
-	if w.input != before {
-		t.Fatalf("Up during multi-line continuation changed input to %q, want unchanged (%q)", w.input, before)
+	if w.input != draft || w.cursor != 0 {
+		t.Fatalf("first Up: input %q cursor %d, want unchanged input and cursor 0 (first line)", w.input, w.cursor)
+	}
+	sendKey(w, input.KeyUp)
+	if w.input != "1" {
+		t.Fatalf("Up on the first line: input %q, want history entry 1", w.input)
+	}
+	sendKey(w, input.KeyDown)
+	if w.input != draft {
+		t.Fatalf("Down past the newest entry: input %q, want the draft %q back", w.input, draft)
+	}
+}
+
+// The old bug: once Up recalled a multi-line entry, Up and Down both
+// went dead. Now repeated Up walks through it and on to older entries,
+// and Down walks back.
+func TestKyuReplHistoryPassesThroughMultilineEntry(t *testing.T) {
+	w := newTestReplWidget(t)
+	for _, src := range []string{"0", "if true {", "1", "}", "2"} {
+		sendRunes(w, src)
+		sendEnter(w)
+	}
+	multi := "if true {\n1\n}"
+
+	sendKey(w, input.KeyUp)
+	if w.input != "2" {
+		t.Fatalf("Up 1: %q, want 2", w.input)
+	}
+	sendKey(w, input.KeyUp)
+	if w.input != multi || w.cursor != len([]rune(multi)) {
+		t.Fatalf("Up 2: input %q cursor %d, want the multi-line entry with the cursor at its end", w.input, w.cursor)
+	}
+	sendKey(w, input.KeyUp) // to line 2
+	sendKey(w, input.KeyUp) // to line 1
+	if w.input != multi {
+		t.Fatalf("Up within the entry changed the input to %q", w.input)
+	}
+	if line, _ := w.currentLineBounds(); line != 0 {
+		t.Fatalf("after two Ups within the entry, cursor line starts at %d, want 0 (first line)", line)
+	}
+	sendKey(w, input.KeyUp)
+	if w.input != "0" {
+		t.Fatalf("Up from the entry's first line: %q, want the older entry 0", w.input)
+	}
+	sendKey(w, input.KeyDown)
+	if w.input != multi {
+		t.Fatalf("Down: %q, want the multi-line entry again", w.input)
+	}
+	// Recalled with the cursor at the end (last line), so Down moves on.
+	sendKey(w, input.KeyDown)
+	if w.input != "2" {
+		t.Fatalf("Down from the entry's last line: %q, want 2", w.input)
+	}
+}
+
+func TestKyuReplUpDownKeepColumnClamped(t *testing.T) {
+	w := newTestReplWidget(t)
+	w.input = "abcdef\nxy"
+	w.cursor = len([]rune(w.input)) // end of "xy", column 2
+	sendKey(w, input.KeyUp)
+	if w.cursor != 2 {
+		t.Fatalf("Up from column 2: cursor %d, want 2", w.cursor)
+	}
+	w.cursor = 5 // column 5 of "abcdef"
+	sendKey(w, input.KeyDown)
+	if w.cursor != len([]rune(w.input)) {
+		t.Fatalf("Down from column 5 onto a 2-rune line: cursor %d, want its end (%d)", w.cursor, len([]rune(w.input)))
 	}
 }
 
@@ -496,6 +563,47 @@ func TestKyuReplSearchRepeatedCtrlRGoesFurtherBack(t *testing.T) {
 	sendCtrl(w, 'r')
 	if w.history[w.searchIndex] != `"match one"` {
 		t.Fatalf("second Ctrl-R match = %q, want the older entry (\"match one\")", w.history[w.searchIndex])
+	}
+}
+
+// After Ctrl-R, Up/Down step through matches: Up older, Down newer,
+// skipping entries that don't match and staying put at either end.
+func TestKyuReplSearchUpDownStepThroughMatches(t *testing.T) {
+	w := newTestReplWidget(t)
+	for _, src := range []string{`"match one"`, `"other"`, `"match two"`, `"match three"`} {
+		sendRunes(w, src)
+		sendEnter(w)
+	}
+	cur := func() string { return w.history[w.searchIndex] }
+
+	sendCtrl(w, 'r')
+	sendRunes(w, "match")
+	if cur() != `"match three"` {
+		t.Fatalf("first match = %q, want \"match three\"", cur())
+	}
+	steps := []struct {
+		key  input.Key
+		want string
+	}{
+		{input.KeyUp, `"match two"`},
+		{input.KeyUp, `"match one"`}, // skips "other"
+		{input.KeyUp, `"match one"`}, // no older match: stays
+		{input.KeyDown, `"match two"`},
+		{input.KeyDown, `"match three"`},
+		{input.KeyDown, `"match three"`}, // no newer match: stays
+	}
+	for i, st := range steps {
+		sendKey(w, st.key)
+		if cur() != st.want {
+			t.Fatalf("step %d: match = %q, want %q", i, cur(), st.want)
+		}
+		if !w.searchMode {
+			t.Fatalf("step %d: Up/Down left search mode", i)
+		}
+	}
+	sendKey(w, input.KeyEsc)
+	if w.input != `"match three"` {
+		t.Fatalf("Esc loaded %q, want the current match", w.input)
 	}
 }
 

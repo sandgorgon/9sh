@@ -108,8 +108,8 @@ type replSpan struct {
 
 // kyuReplWidget is a native line editor + transcript for kyu: cursor
 // movement (char- and word-wise), Home/End, history recall (Up/Down,
-// only when not mid multi-line continuation — see historyPrev/
-// historyNext), kill-to-line-start/kill-to-line-end/kill-word-backward
+// which first move between the lines of a multi-line input — see
+// upKey/downKey), kill-to-line-start/kill-to-line-end/kill-word-backward
 // (Ctrl+U/Ctrl+K/Ctrl+W), bracketed paste, and scrolling the transcript
 // independently of the input (scrollOffset).
 //
@@ -682,9 +682,9 @@ func (w *kyuReplWidget) handleKey(ke input.KeyEvent) tui.Cmd {
 	case ke.Key == input.KeyEnd, ctrl && ke.Rune == 'e':
 		w.moveEnd()
 	case ke.Key == input.KeyUp:
-		w.historyPrev()
+		w.upKey()
 	case ke.Key == input.KeyDown:
-		w.historyNext()
+		w.downKey()
 	case ke.Key == input.KeyPgUp:
 		// A page short of the full height, matching the "leave a line
 		// or two of context" convention most pagers/terminals use so a
@@ -946,14 +946,70 @@ func joinLineText(lines []replLine) string {
 
 // ---- history ----
 
-// historyPrev/historyNext are no-ops while input contains a '\n':
-// mid multi-line continuation, Up/Down recalling a different
-// submission entirely would be more confusing than useful, and this
-// widget doesn't attempt real multi-line-aware history (recalling one
-// line at a time within a continuation) — a deliberate, documented
-// scope cut, not an oversight.
+// upKey/downKey are Up/Down: within a multi-line input they move the
+// cursor a line up/down first, and only recall history from the first
+// line (Up) or the last line (Down) — zsh's and fish's behavior. This
+// replaced an older rule that made Up/Down do nothing at all while the
+// input held a '\n', which got stuck the moment Up recalled a
+// multi-line history entry: from there, neither key did anything.
+// Recalled entries put the cursor at the end (the last line), so
+// repeated Up walks each multi-line entry bottom to top on its way
+// further back, and Down from a recalled entry moves on at once.
+func (w *kyuReplWidget) upKey() {
+	if !w.moveLineUp() {
+		w.historyPrev()
+	}
+}
+
+func (w *kyuReplWidget) downKey() {
+	if !w.moveLineDown() {
+		w.historyNext()
+	}
+}
+
+// moveLineUp moves the cursor to the same column on the previous input
+// line (clamped to that line's length), reporting false without moving
+// if the cursor is already on the first line.
+func (w *kyuReplWidget) moveLineUp() bool {
+	start, _ := w.currentLineBounds()
+	if start == 0 {
+		return false
+	}
+	col := w.cursor - start
+	prevEnd := start - 1 // the '\n' ending the previous line
+	rs := w.runes()
+	prevStart := prevEnd
+	for prevStart > 0 && rs[prevStart-1] != '\n' {
+		prevStart--
+	}
+	w.cursor = prevStart + min(col, prevEnd-prevStart)
+	return true
+}
+
+// moveLineDown is moveLineUp's mirror: false, without moving, on the
+// last line.
+func (w *kyuReplWidget) moveLineDown() bool {
+	start, end := w.currentLineBounds()
+	rs := w.runes()
+	if end >= len(rs) {
+		return false
+	}
+	col := w.cursor - start
+	nextStart := end + 1
+	nextEnd := nextStart
+	for nextEnd < len(rs) && rs[nextEnd] != '\n' {
+		nextEnd++
+	}
+	w.cursor = nextStart + min(col, nextEnd-nextStart)
+	return true
+}
+
+// historyPrev/historyNext replace the whole input with the previous/
+// next history entry (or, past the newest, the draft that was being
+// typed). Reached through upKey/downKey only once the cursor is on the
+// input's first/last line.
 func (w *kyuReplWidget) historyPrev() {
-	if strings.Contains(w.input, "\n") || len(w.history) == 0 {
+	if len(w.history) == 0 {
 		return
 	}
 	if w.historyIndex == len(w.history) {
@@ -967,7 +1023,7 @@ func (w *kyuReplWidget) historyPrev() {
 }
 
 func (w *kyuReplWidget) historyNext() {
-	if strings.Contains(w.input, "\n") || w.historyIndex >= len(w.history) {
+	if w.historyIndex >= len(w.history) {
 		return
 	}
 	w.historyIndex++
@@ -1077,6 +1133,22 @@ func (w *kyuReplWidget) searchFrom(start int) {
 	}
 }
 
+// searchForwardFrom is searchFrom's mirror: scans forward from start
+// (inclusive) for a newer entry containing searchQuery — Down while
+// searching, the way back after going one match too far. No newer match
+// leaves searchIndex where it was, same as searchFrom.
+func (w *kyuReplWidget) searchForwardFrom(start int) {
+	if w.searchQuery == "" {
+		return
+	}
+	for i := max(start, 0); i < len(w.history); i++ {
+		if strings.Contains(w.history[i], w.searchQuery) {
+			w.searchIndex = i
+			return
+		}
+	}
+}
+
 // handleSearchKey handles every key while searchMode is active —
 // called from handleKey once Ctrl-R itself (handled unconditionally
 // there, whether or not search is already active) has been ruled out.
@@ -1086,6 +1158,11 @@ func (w *kyuReplWidget) handleSearchKey(ke input.KeyEvent) tui.Cmd {
 		return w.exitSearch(true)
 	case ke.Key == input.KeyEsc:
 		w.exitSearch(false)
+	case ke.Key == input.KeyUp:
+		// Same as Ctrl-R again: the next older match.
+		w.searchFrom(w.searchIndex - 1)
+	case ke.Key == input.KeyDown:
+		w.searchForwardFrom(w.searchIndex + 1)
 	case ke.Key == input.KeyBackspace:
 		if rs := []rune(w.searchQuery); len(rs) > 0 {
 			w.searchQuery = string(rs[:len(rs)-1])

@@ -50,6 +50,7 @@ Other ways to run it:
 | `9sh script.ky arg1 arg2` | Runs a script and prints its last value |
 | `9sh -version` | The version |
 | `9sh -fingerprint` | This install's identity, for [section 10](#10-work-on-another-machine) |
+| `9sh -serve -listen :2049` | No prompt: serve this machine to others ([section 10](#10-work-on-another-machine)) |
 
 ## 2. The prompt: values and variables
 
@@ -481,20 +482,83 @@ next time 9sh starts on buildbox.
 
 ### Step 2: start 9sh on the host
 
-On buildbox, start 9sh listening on a port:
+On buildbox, start 9sh in server mode, listening on a port:
 
 ```
-buildbox$ 9sh -listen :2049
+buildbox$ 9sh -serve -listen :2049
+2026-12-02 23:48:35 9sh: serving (version v0.20.0, pid 46080)
+2026-12-02 23:48:35 9sh: listening on :2049 (mutual TLS)
+2026-12-02 23:48:35 9sh: this host's fingerprint: 6c03496bf0608729...
+2026-12-02 23:48:35 9sh: 1 authorized peer(s), from /home/me/.config/9/authorized-peers (read at startup)
 ```
 
-Leave it running. Programs you run through it run as this user, in the
-directory you started it in. It's easiest to run it in a terminal you keep
-open there (a 9mux pane, or tmux or screen). 9sh doesn't have a
-server-only mode yet; to run one with no terminal, keep its input open:
+`-serve` runs 9sh's usual startup (your `config.ky` and dotfiles, so
+their binds are served too), then has no prompt: it only serves, and
+logs each peer that connects or is refused. It prints this host's
+fingerprint, which you need in step 3. Ctrl+C or SIGTERM stops it, and
+any jobs still running in it are killed. It ignores SIGHUP and never
+reads its input, so `9sh -serve -listen :2049 > ~/9sh.log 2>&1 &` keeps
+running after you close the terminal.
+
+Programs you run through it run as this user, in the directory 9sh was
+started in, with its environment.
+
+**Without systemd or root.** `-serve` needs only your own user and a
+port above 1024. Start it in the background, and it keeps running after
+you close the terminal or ssh session:
 
 ```
-buildbox$ sleep infinity | 9sh -listen :2049 -repl > ~/9sh-listen.log 2>&1 &
+buildbox$ nohup 9sh -serve -listen :2049 >> ~/9sh-serve.log 2>&1 &
 ```
+
+Stop it with `kill <pid>` (the pid is in the log's first line); that's a
+clean shutdown. Running it in a tmux or screen window works too. To start
+it at boot, add a line with `crontab -e`, if the host lets you use cron:
+
+```
+PATH=/home/me/.local/bin:/usr/local/bin:/usr/bin:/bin
+@reboot cd ~ && 9sh -serve -listen :2049 >> ~/9sh-serve.log 2>&1
+```
+
+Set `PATH` there: cron starts jobs with a minimal one, and it's the
+`PATH` every program you run on buildbox gets. Two limits: nothing
+restarts it if it crashes, and some hosts kill all your processes when
+you log out (`KillUserProcesses=yes` in `/etc/systemd/logind.conf`). On
+such a host, `loginctl enable-linger $USER` keeps them running, if the
+admin allows it.
+
+**With systemd.** To start it at boot, restart it if it fails, and keep it
+running after you log out, make it a systemd user service (no root
+needed). Put this in `~/.config/systemd/user/9sh.service`:
+
+```
+[Unit]
+Description=9sh serving its namespace
+After=network-online.target
+
+[Service]
+ExecStart=%h/.local/bin/9sh -serve -listen :2049
+WorkingDirectory=%h
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+Restart=on-failure
+
+[Install]
+WantedBy=default.target
+```
+
+```
+buildbox$ systemctl --user enable --now 9sh
+buildbox$ loginctl enable-linger $USER     # keep it running when you're logged out
+buildbox$ journalctl --user -u 9sh -f       # its log
+```
+
+Set `PATH` in the unit: a service starts with a minimal one, and it's the
+`PATH` every program you run on buildbox gets. After editing
+`authorized-peers`, `systemctl --user restart 9sh`.
+
+You can also run plain `9sh -listen :2049` in a terminal you keep open
+there (a 9mux pane, tmux or screen): it serves the same way, and you
+keep a prompt on buildbox too.
 
 Things to know before you open a port:
 
@@ -508,8 +572,8 @@ Things to know before you open a port:
 
 ### Step 3: connect
 
-Get the host's fingerprint by running `9sh -fingerprint` **on
-buildbox**. Then, on your machine, dial the host with that fingerprint
+Get the host's fingerprint: `-serve` printed it when it started, or run
+`9sh -fingerprint` **on buildbox**. Then, on your machine, dial the host with that fingerprint
 and bind it:
 
 ```
@@ -648,7 +712,8 @@ For two 9sh's (or 9sh and another tool) on the same machine, a Unix
 socket needs no fingerprints; only your own user can connect:
 
 ```
-$ 9sh -listen-unix $XDG_RUNTIME_DIR/9sh.sock
+$ 9sh -listen-unix $XDG_RUNTIME_DIR/9sh.sock          # with a prompt
+$ 9sh -serve -listen-unix $XDG_RUNTIME_DIR/9sh.sock   # or without one
 9sh> bind dial("/run/user/1000/9sh.sock"), /n/main
 ```
 
@@ -675,7 +740,7 @@ jobs = browse unix:/run/user/1000/9sh.sock
 | `trim: expected a string input, got bytes` | Program output is bytes | `\| to_str` first |
 | `cannot apply + to string and int` | `+` doesn't convert | `to_str(n)` or `format("{}", n)` |
 | `bind: dial: ... is a new peer, presenting fingerprint ...` | First connection to this host | Check the fingerprint with `9sh -fingerprint` on the host, then dial with it as the second argument |
-| `remote error: tls: bad certificate` | The host doesn't list your fingerprint | Add `9sh -fingerprint`'s output to the host's `~/.config/9/authorized-peers`, then restart 9sh there |
+| `remote error: tls: bad certificate` | The host doesn't list your fingerprint (its `-serve` log says `refused connection from ...`) | Add `9sh -fingerprint`'s output to the host's `~/.config/9/authorized-peers`, then restart 9sh there |
 | `REMOTE FINGERPRINT HAS CHANGED` | The host presents a different identity than last time | Find out why; if it's expected, remove its line from `~/.config/9/known-peers` |
 | `@buildbox: ... (is /n/buildbox bound? ...)` | Nothing is bound at that path | `bind dial("buildbox:2049"), /n/buildbox` |
 | `attach: ... has no pty` | The job was started with `&`, not `&pty` | Start it with `&pty` |

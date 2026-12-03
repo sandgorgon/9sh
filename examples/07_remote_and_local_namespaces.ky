@@ -36,8 +36,8 @@ dial_failed := !maybe_peer
 # Another machine is the same, over mutual TLS. Once per host: put
 # `9sh -fingerprint`'s output (run here) in the host's
 # ~/.config/9/authorized-peers with a permission (`<fp> write`), start
-# `9sh -listen :2049` there, and dial it with the fingerprint
-# `9sh -fingerprint` prints *there* (later dials need only the address):
+# `9sh -serve -listen :2049` there, and dial it with the fingerprint
+# that prints at startup (later dials need only the address):
 #
 #   bind dial("buildbox:2049", "<buildbox's fingerprint>"), /n/buildbox
 #   @buildbox { %uptime } | to_str | trim     # runs on buildbox

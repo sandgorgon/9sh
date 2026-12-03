@@ -17,6 +17,7 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"net"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -67,6 +68,8 @@ func run() int {
 		"with -listen, serve only this namespace path (as the peer's \"/\") instead of the whole namespace, which includes /env and /jobs; -listen-unix is unaffected, since local tools reach the whole namespace through it")
 	listenRO := flag.Bool("listen-ro", false,
 		"with -listen, refuse every write from a peer: they can read what -listen-root exposes but never change it")
+	serveOnly := flag.Bool("serve", false,
+		"no prompt: start up as usual (config, dotfiles, binds), then only serve this namespace on -listen and/or -listen-unix until stopped (SIGINT or SIGTERM; SIGHUP is ignored). Logs to stderr; never reads stdin")
 	showVersion := flag.Bool("version", false, "print the 9sh version and exit")
 	showFingerprint := flag.Bool("fingerprint", false,
 		"print this install's 9auth fingerprint and exit (creating the identity on first use) — what a server lists in its ~/.config/9/authorized-peers to let this 9sh -listen peer in")
@@ -100,12 +103,27 @@ func run() int {
 		fmt.Fprintf(os.Stderr, "9sh: -listen-root: %q is not an absolute namespace path\n", *listenRoot)
 		return 2
 	}
-	env, recorder, _, envScratchDir := bootstrap(*listenAddr, *listenUnixPath, listenOpts{root: *listenRoot, readOnly: *listenRO})
+	if *serveOnly {
+		switch {
+		case *listenAddr == "" && *listenUnixPath == "":
+			fmt.Fprintln(os.Stderr, "9sh: -serve needs something to serve on: -listen host:port and/or -listen-unix path")
+			return 2
+		case *forceRepl || len(flag.Args()) > 0:
+			fmt.Fprintln(os.Stderr, "9sh: -serve runs no prompt or script; drop -repl and any script argument")
+			return 2
+		}
+		remote.Logf = serveLogf
+	}
+	env, recorder, _, envScratchDir, listeners := bootstrap(*listenAddr, *listenUnixPath, listenOpts{root: *listenRoot, readOnly: *listenRO})
 	if recorder != nil {
 		defer recorder.Close()
 	}
 	if envScratchDir != "" {
 		defer os.RemoveAll(envScratchDir)
+	}
+
+	if *serveOnly {
+		return serve(env, listeners, *listenAddr, *listenUnixPath)
 	}
 
 	if args := flag.Args(); len(args) > 0 {
@@ -165,9 +183,10 @@ type listenOpts struct {
 	readOnly bool
 }
 
-func bootstrap(listenAddr, listenUnixPath string, lo listenOpts) (*eval.Env, *session.Recorder, string, string) {
+func bootstrap(listenAddr, listenUnixPath string, lo listenOpts) (*eval.Env, *session.Recorder, string, string, []net.Listener) {
 	namespace := nsfs.New()
 	mgr := job.NewManager()
+	var listeners []net.Listener
 	// Bootstrap binds: 9sh's own Go-level setup, not something kyu's
 	// `bind` (which only reshapes what's already in the namespace) can
 	// do — see ns.Namespace.BindFS's doc.
@@ -185,23 +204,27 @@ func bootstrap(listenAddr, listenUnixPath string, lo listenOpts) (*eval.Env, *se
 	}
 
 	if listenAddr != "" {
-		// Serving is fire-and-forget for the shell's own lifetime — no
-		// separate shutdown hook needed, since the process exiting tears
-		// down the listener along with everything else.
+		// Serving lasts for the shell's own lifetime; the listeners are
+		// returned so -serve can close them on a clean shutdown (which
+		// also removes the Unix socket file).
 		var served server.FileSystem = namespace
 		if (lo.root != "" && lo.root != "/") || lo.readOnly {
 			served = namespace.Subtree(lo.root, lo.readOnly)
 		}
-		if _, err := remote.Listen(context.Background(), listenAddr, served); err != nil {
+		l, err := remote.Listen(context.Background(), listenAddr, served)
+		if err != nil {
 			fmt.Fprintln(os.Stderr, "9sh: -listen:", err)
 			os.Exit(1)
 		}
+		listeners = append(listeners, l)
 	}
 	if listenUnixPath != "" {
-		if _, err := remote.ListenUnix(context.Background(), listenUnixPath, namespace); err != nil {
+		l, err := remote.ListenUnix(context.Background(), listenUnixPath, namespace)
+		if err != nil {
 			fmt.Fprintln(os.Stderr, "9sh: -listen-unix:", err)
 			os.Exit(1)
 		}
+		listeners = append(listeners, l)
 		// Exported into this process's own environment (not set per-job)
 		// so every subprocess job inherits it via os/exec's ordinary
 		// "nil Cmd.Env means inherit the current environment" default —
@@ -348,7 +371,7 @@ func bootstrap(listenAddr, listenUnixPath string, lo listenOpts) (*eval.Env, *se
 	}
 	env.SetSourceConfig(sourceStartupConfig)
 	sourceStartupConfig(env)
-	return env, recorder, sessionDir, envScratchDir
+	return env, recorder, sessionDir, envScratchDir, listeners
 }
 
 // bootstrapSession sets up ~/.config/9/session and attaches it to mgr's

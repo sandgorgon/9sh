@@ -64,7 +64,12 @@ func TestBootstrapExportsUnixSocketEnv(t *testing.T) {
 	t.Setenv("_9SH_UNIX_SOCK", "") // isolate from any ambient value
 	sockPath := filepath.Join(t.TempDir(), "9sh.sock")
 
-	bootstrap("", sockPath, listenOpts{})
+	_, _, _, _, ls := bootstrap("", sockPath, listenOpts{})
+	t.Cleanup(func() {
+		for _, l := range ls {
+			l.Close()
+		}
+	})
 
 	got := os.Getenv("_9SH_UNIX_SOCK")
 	if got != sockPath {

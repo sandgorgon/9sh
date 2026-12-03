@@ -690,20 +690,54 @@ cleared out after `finished_jobs_limit` of them.
 
 ### Several hosts at once
 
-`@(...)` takes a computed path, so one command can go to a list of hosts:
+`hosts_run` runs a block on every host in a list, all at once, and gives
+you one row per host:
 
 ```
 9sh> hosts := ["web1", "web2", "db1"]
-9sh> hosts | each { |h| bind dial(h + ":2049"), /n + h }
-9sh> hosts | each { |h| {host: h, up: @(/n + h) { %uptime } | to_str | trim} }
+9sh> hosts_run(hosts, { %uptime })
+[{host: web1, ok: true, exit_code: 0, output: " 10:02 up 3 days, ...", error: },
+ {host: web2, ok: true, exit_code: 0, output: " 10:02 up 9 days, ...", error: },
+ {host: db1, ok: false, exit_code: null, output: , error: dial: ... connection refused}]
 ```
 
-These run one host after another. To run them in parallel, start a job
-on each and then wait for all of them:
+The rows are a table, so the usual pipeline functions work on them:
 
 ```
-9sh> jobs := hosts | each { |h| @(/n + h) { %apt "list" "--upgradable" & } }
-9sh> jobs | each { |j| j | wait }
+9sh> hosts_run(hosts, { %df "-h" "/" }) | where { |r| !r.ok } | select("host", "error")
+9sh> hosts_run(hosts, { %uname "-r" }) | group_by("output")
+```
+
+A host in the list can be:
+
+| You give | It means |
+|---|---|
+| `"web1"` | The host bound at `/n/web1` |
+| `/mnt/ci` | Whatever is bound at that path |
+| `"web1:2049"` | Dial that address, just for this call (pin its fingerprint once first, with `dial`) |
+
+A host that's down, unbound or refuses you is a row with `ok: false` and
+the reason in `error`; the others still run. `ok` is true when the block's
+last command exited 0. Hosts it dialed itself, and anything the block
+binds, are gone when it returns; hosts you bound before are left alone.
+
+To go one host at a time (a rolling restart, say), pass `false`. The
+block can take the host as a parameter:
+
+```
+9sh> hosts_run(hosts, { |h| %systemctl "--user" "restart" "app"; %sleep "10" }, false)
+```
+
+In parallel, each host's block gets its own copy of your variables, so
+assigning one inside the block doesn't change yours; use the returned
+rows instead. One at a time, the block runs in your own scope.
+Fullscreen programs can't run inside `hosts_run`, since several hosts
+can't share one screen.
+
+`@(...)` takes a computed path too, for when you want plain `each`:
+
+```
+9sh> hosts | each { |h| @(/n + h) { %uptime } | to_str | trim }
 ```
 
 ### Same machine: Unix sockets
@@ -743,6 +777,7 @@ jobs = browse unix:/run/user/1000/9sh.sock
 | `remote error: tls: bad certificate` | The host doesn't list your fingerprint (its `-serve` log says `refused connection from ...`) | Add `9sh -fingerprint`'s output to the host's `~/.config/9/authorized-peers`, then restart 9sh there |
 | `REMOTE FINGERPRINT HAS CHANGED` | The host presents a different identity than last time | Find out why; if it's expected, remove its line from `~/.config/9/known-peers` |
 | `@buildbox: ... (is /n/buildbox bound? ...)` | Nothing is bound at that path | `bind dial("buildbox:2049"), /n/buildbox` |
+| `hosts_run` row: `... (is /n/web1 bound?)` | That name isn't bound | Bind it first, or give its address (`"web1:2049"`) |
 | `attach: ... has no pty` | The job was started with `&`, not `&pty` | Start it with `&pty` |
 | A Ctrl+C copies the screen instead of stopping something | Ctrl+C copies when nothing is running | It interrupts a running command; Alt+C copies the visible part |
 

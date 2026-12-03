@@ -11,7 +11,7 @@ Start with the [guide](guide.md).
 
 - **Namespace and files**: [`bind`](#bind), [`unbind`](#unbind), [`in_ns`](#in-ns), [`dir`](#dir), [`path`](#path), [`join_path`](#join-path), [`glob`](#glob), [`ls`](#ls), [`stat`](#stat), [`find`](#find), [`cat`](#cat), [`write`](#write), [`append`](#append), [`cp`](#cp), [`mv`](#mv), [`rm`](#rm), [`mkdir`](#mkdir), [`rmdir`](#rmdir), [`checkout`](#checkout), [`host_path`](#host-path), [`source`](#source)
 - **Inspecting the namespace**: [`binds`](#binds), [`bind_log`](#bind-log), [`which_bind`](#which-bind)
-- **Remote hosts**: [`dial`](#dial), [`@host`](#at-host)
+- **Remote hosts**: [`dial`](#dial), [`@host`](#at-host), [`hosts_run`](#hosts-run)
 - **Running programs and jobs**: [`%cmd`](#pct-cmd), [`native_programs`](#native-programs), [`&`](#amp), [`&pty`](#amp-pty), [`wait`](#wait), [`ps`](#ps), [`attach`](#attach), [`exit_code`](#exit-code), [`cd`](#cd), [`pwd`](#pwd), [`host`](#host), [`exit`](#exit), [`quit`](#quit)
 - **Variables and environment**: [`vars`](#vars), [`unset`](#unset), [`getenv`](#getenv), [`setenv`](#setenv), [`unsetenv`](#unsetenv)
 - **Data pipelines**: [`where`](#where), [`select`](#select), [`get_field`](#get-field), [`sort_by`](#sort-by), [`group_by`](#group-by), [`each`](#each), [`take`](#take), [`first`](#first), [`last`](#last), [`count`](#count), [`skip`](#skip), [`reverse`](#reverse), [`uniq`](#uniq), [`flatten`](#flatten), [`sum`](#sum), [`min`](#min), [`max`](#max), [`avg`](#avg), [`any`](#any), [`all`](#all), [`range`](#range), [`zip`](#zip), [`keys`](#keys), [`values`](#values), [`to_json`](#to-json), [`from_json`](#from-json)
@@ -268,6 +268,15 @@ Connects to a remote 9sh/9P peer, or a local Unix-socket 9P server, and returns 
 ```
 
 Re-roots job creation at a bound peer's own /jobs for the block — 'proxy jobs,' no separate remote-job protocol. A fullscreen program (fullscreen_programs) runs on the peer too, shown here on a pty: @srv { %htop }. The operand is a mount point, a Path like bind's destination: `@host` is shorthand for `@/n/host` (always a literal name, never a variable), `@/path` names any mount, and `@(expr)` takes any expression that yields a Path, so it can be computed: `@(/n + name) { %uptime }`, or over a list `hosts | each { |h| @(/n + h) { %uptime } }`.
+
+<a id="hosts-run"></a>
+### hosts_run
+
+```
+hosts_run(hosts, { ... })  or  hosts_run(hosts, { |host| ... }, false)
+```
+
+Runs the block on every host, as if inside @host { ... }, in parallel unless the third argument is false, and returns one row per host, in order: host, ok, exit_code (the block's last %cmd's, or null), output (the block's value as text) and error. A host is a bound name ("web1" is /n/web1), a mount Path (/mnt/ci), or an address dialed for this call only ("web1:2049", a socket path); an unreachable or unbound host is a row with ok false, not an error. Everything runs in a private copy of the namespace, so dialed hosts and any binds the block makes are gone afterwards. In parallel each host gets its own copy of your variables (assignments don't come back; use the result); with false the block runs in your scope. A block parameter receives the host. Fullscreen programs are refused. Pipeable: hosts | hosts_run({ %uptime }) | where { |r| !r.ok }.
 
 
 ## Running programs and jobs

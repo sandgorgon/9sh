@@ -618,6 +618,19 @@ on a set of hosts possible:
 9sh> jobs | each { |j| j | wait }
 ```
 
+`hosts_run` does that in one step, in parallel, with a row per host
+(`host`, `ok`, `exit_code`, `output`, `error`) — an unreachable host is
+a row with `ok: false`, not a failure of the whole run:
+
+```
+9sh> hosts_run(hosts, { %uptime }) | where { |r| !r.ok }
+```
+
+A host can be a bound name (`"web1"`), a mount `Path`, or an address
+dialed just for the call (`"web1:2049"`). Everything runs in a private
+copy of the namespace, so nothing it binds is left afterwards. Pass
+`false` as a third argument to go one host at a time.
+
 `/n + h` is `Path + String`: it appends a segment, exactly like
 `join_path(/n, h)`. The `Path` goes on the left — a `String` is never
 implicitly turned into one — and `Path + Path` keeps meaning namespace

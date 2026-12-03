@@ -8,6 +8,8 @@ once a first tagged release is cut.
 
 ## [Unreleased]
 
+## [0.18.0] - 2026-12-02
+
 ### Added
 
 - A fullscreen program inside `@host { ... }` (anything in

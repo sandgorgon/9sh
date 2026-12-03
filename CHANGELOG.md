@@ -8,6 +8,15 @@ once a first tagged release is cut.
 
 ## [Unreleased]
 
+## [0.21.1] - 2026-12-03
+
+### Fixed
+
+- In the TUI, a fullscreen program or an `attach()` session now scrolls
+  its output down to the new bottom row after the window grows. Before,
+  plain scrolling output stayed inside the old height, leaving blank
+  rows below. This comes from upgrading tui to v0.14.2.
+
 ## [0.21.0] - 2026-12-03
 
 ### Added

@@ -8,6 +8,8 @@ once a first tagged release is cut.
 
 ## [Unreleased]
 
+## [0.20.0] - 2026-12-02
+
 ### Added
 
 - `9sh -serve`: server mode. With `-listen` and/or `-listen-unix`, 9sh

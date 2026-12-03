@@ -948,3 +948,66 @@ func TestServedNamespaceSendsNoDevAndPeerStampsItsOwn(t *testing.T) {
 		}
 	}
 }
+
+// dial(addr, fingerprint) and the TUI's no-prompt mode (DialOptions).
+func TestDialOptionsFingerprintAndNoPrompt(t *testing.T) {
+	serverID := loadIdentity(t, "server")
+	clientID := loadIdentity(t, "client")
+	authorized := auth.AuthorizedPeers{clientID.Fingerprint(): auth.PermRead}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	l, err := listen(ctx, serverID, authorized, nil, "127.0.0.1:0", memfs.New())
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	addr := l.Addr().String()
+	fp := serverID.Fingerprint()
+
+	// No prompt, no fingerprint: refused, and the error says how to go on.
+	knownPath := filepath.Join(t.TempDir(), "known-peers")
+	_, err = dialTCPOpts(ctx, clientID, knownPath, auth.KnownPeers{}, addr, DialOptions{})
+	if err == nil {
+		t.Fatal("a new peer with no prompt and no fingerprint must be refused")
+	}
+	for _, want := range []string{fp, "9sh -fingerprint", "dial("} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("error %q should mention %q", err, want)
+		}
+	}
+	if known, _ := auth.LoadKnownPeers(knownPath); len(known) != 0 {
+		t.Fatal("a refused peer was remembered")
+	}
+
+	// A wrong fingerprint: refused, even with a prompt that would say yes.
+	_, err = dialTCPOpts(ctx, clientID, knownPath, auth.KnownPeers{}, addr,
+		DialOptions{Fingerprint: strings.Repeat("0", 64), Prompt: strings.NewReader("yes\n")})
+	if err == nil || !strings.Contains(err.Error(), "fingerprint mismatch") {
+		t.Fatalf("wrong fingerprint: err %v, want a mismatch refusal", err)
+	}
+
+	// The right one (any case, stray spaces): connects without asking and pins it.
+	conn, err := dialTCPOpts(ctx, clientID, knownPath, auth.KnownPeers{}, addr,
+		DialOptions{Fingerprint: "  " + strings.ToUpper(fp) + "\n"})
+	if err != nil {
+		t.Fatalf("right fingerprint: %v", err)
+	}
+	conn.Close()
+	known, err := auth.LoadKnownPeers(knownPath)
+	if err != nil || known[addr] != fp {
+		t.Fatalf("known-peers after pinning = %v (err %v), want %s pinned", known, err, fp)
+	}
+
+	// Pinned now: later dials need neither prompt nor fingerprint.
+	conn, err = dialTCPOpts(ctx, clientID, knownPath, known, addr, DialOptions{})
+	if err != nil {
+		t.Fatalf("dial after pinning: %v", err)
+	}
+	conn.Close()
+}
+
+func TestDialWithFingerprintRejectsUnixSocket(t *testing.T) {
+	if _, err := DialWith(context.Background(), "/tmp/nonexistent.sock", DialOptions{Fingerprint: "ab"}); err == nil ||
+		!strings.Contains(err.Error(), "Unix socket") {
+		t.Fatalf("err = %v, want a Unix-socket refusal", err)
+	}
+}

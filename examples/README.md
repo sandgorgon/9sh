@@ -1,5 +1,9 @@
 # Examples
 
+New to 9sh? The [guide](../docs/guide.md) teaches it step by step; these
+scripts are for seeing one feature area at a time, and the
+[reference](../docs/reference.md) lists every builtin.
+
 Twelve runnable `.ky` scripts, one feature area each, verified against
 the real binary (not just written prose). Run any of them directly:
 
@@ -12,14 +16,14 @@ the real binary (not just written prose). Run any of them directly:
 | `01_namespace_and_files.ky` | `bind`, `glob`, `ls`, `stat`, `cat`, `format_time`/`humanize_time` |
 | `02_jobs_and_processes.ky` | `%cmd`, `%(expr)` computed command names, backgrounding with `&` (subprocess and in-process jobs), `j.status`/`j \| wait`, `ps()`, `&&`/`\|\|` chaining, `exit_code()` |
 | `03_data_pipelines.ky` | `where`/`select`/`sort_by`/`group_by`/`each`, `sum`/`min`/`max`/`avg`/`any`, `round` |
-| `04_strings_and_formatting.ky` | `split`/`trim`/`join`/`contains`/`starts_with`/`ends_with`/`index_of`, `pad_left`/`pad_right`/`repeat`/`len`, `to_int`, `format` |
+| `04_strings_and_formatting.ky` | `split`/`trim`/`join`/`contains`/`starts_with`/`ends_with`/`index_of`, `pad_left`/`pad_right`/`repeat`/`len`, `to_int`/`to_str`, `format`, turning a `%cmd`'s output into text |
 | `05_control_flow_and_closures.ky` | `while`/`break`/`continue`, self-recursive closures, default parameters, `error()`/`?`, errors-as-values in a pipeline |
 | `06_env_and_kyu_vars.ky` | `getenv`/`setenv`/`unsetenv` (real `/env` files), `vars()`/`unset()` (plain kyu variables) |
-| `07_remote_and_local_namespaces.ky` | `dir()`, `join_path`/`path`/`Path + String`, `dial()`'s graceful-failure behavior — plus a commented sketch of `dial`+`bind`+`@host{}`/`@(expr){}` (including running a command on a list of hosts) against a real peer |
+| `07_remote_and_local_namespaces.ky` | `dir()`, `join_path`/`path`/`Path + String`, `dial()`'s graceful-failure behavior — plus a commented sketch of working on another machine: authorizing it, `dial` with a fingerprint, `bind`, `@host{}`/`@(expr){}` (including a list of hosts), a detachable `&pty` session, `ps(/n/host/jobs)` and re-attaching by path |
 | `08_script_args_and_file_ops.ky` | a script's own `args`, `cp`/`mv`/`rm`/`find`, and `cp`/`mv` *into* an existing directory |
 | `09_namespace_introspection_and_safety.ky` | `write`/`append`, read-only binds (`bind ..., ro`), `binds()`, `which_bind()`, `dev` on `ls`/`stat`, `bind_log()`, `in_ns { ... }`, `source()` |
 | `10_regex_and_collections.ky` | `match`/`capture`/`replace_re`, `range`, `zip`, `keys`/`values` |
-| `11_pty_jobs_and_attach.ky` | `&pty`, `status.pty`, `ctl resize`, a `&pty` job's writable `stdin` field — plus, in a comment at the bottom (not run by the script, see below), the one line to try `attach(job)` yourself |
+| `11_pty_jobs_and_attach.ky` | `&pty`, `status.pty`, `ctl resize`, a `&pty` job's writable `stdin` field — plus, in a comment at the bottom (not run by the script, see below), how to try `attach(job)` yourself and detach with Enter `~.` |
 | `12_host_paths.ky` | `host_path()`: a namespace `Path` back to a real OS path `String`, through a `dir()` bind and a path-bind, and handed to a real `%cmd` |
 
 ## Important: script mode only prints the *last* expression

@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"github.com/sandgorgon/9p/ns"
+	"github.com/sandgorgon/9sh/job"
 	"github.com/sandgorgon/9sh/kyu/ast"
 	"github.com/sandgorgon/9sh/kyu/token"
 	"github.com/sandgorgon/9sh/kyu/value"
@@ -59,6 +60,9 @@ func NewGlobalEnv(namespace *ns.Namespace) *Env {
 	// attach needs the calling Env (for PassthroughBlocked's "not inside
 	// the TUI yet" guard) — same closure-capture shape as cd/checkout
 	// above. See attach.go's biAttach doc comment.
+	env.Define("dial", &Builtin{Name: "dial", Fn: func(args []value.Value) (value.Value, error) {
+		return biDial(env, args)
+	}})
 	env.Define("attach", &Builtin{Name: "attach", Fn: func(args []value.Value) (value.Value, error) {
 		return biAttach(env, args)
 	}})
@@ -197,7 +201,43 @@ func NewGlobalEnv(namespace *ns.Namespace) *Env {
 
 // Eval runs a full program and returns the value of its last statement.
 func Eval(prog *ast.Program, env *Env) (value.Value, error) {
+	defer syncJobLimits(env)
 	return evalBlock(prog.Stmts, env)
+}
+
+// syncJobLimits hands pty_output_limit and finished_jobs_limit to the
+// local job manager (job.Manager.SetLimits). It runs after every
+// top-level evaluation — config.ky, startup files, each prompt line, a
+// script — on the evaluating goroutine, which is the only place kyu
+// variables are safe to read: the manager uses the values from server
+// goroutines (a job starting or finishing, maybe at a peer's request),
+// so it keeps its own copy instead of reading the variables itself. A
+// change typed at the prompt takes effect as soon as that line is done.
+//
+// Unset means the default; a value that isn't a non-negative Int is
+// ignored (the default again), the same leniency fullscreen_programs
+// gets, so a typo in config.ky can't break job control.
+func syncJobLimits(env *Env) {
+	mgr := env.LocalJobManager()
+	if mgr == nil {
+		return
+	}
+	mgr.SetLimits(
+		intSetting(env, "pty_output_limit", job.DefaultPtyOutputLimit),
+		intSetting(env, "finished_jobs_limit", job.DefaultFinishedLimit),
+	)
+}
+
+func intSetting(env *Env, name string, def int) int {
+	v, ok := env.Get(name)
+	if !ok {
+		return def
+	}
+	n, ok := v.(value.Int)
+	if !ok || n < 0 {
+		return def
+	}
+	return int(n)
 }
 
 func evalBlock(stmts []ast.Stmt, env *Env) (value.Value, error) {

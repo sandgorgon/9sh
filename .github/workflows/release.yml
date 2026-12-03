@@ -41,6 +41,7 @@ jobs:
           dist="9sh_${GITHUB_REF_NAME}_${{ matrix.goos }}_${{ matrix.goarch }}"
           mkdir -p "$dist"
           cp build/9sh LICENSE README.md "$dist/"
+          cp -r docs examples "$dist/"
           tar czf "$dist.tar.gz" "$dist"
           sha256sum "$dist.tar.gz" > "$dist.tar.gz.sha256"
 

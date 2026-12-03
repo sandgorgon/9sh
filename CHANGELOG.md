@@ -8,6 +8,69 @@ once a first tagged release is cut.
 
 ## [Unreleased]
 
+## [0.19.0] - 2026-12-02
+
+### Added
+
+- `pty_output_limit` (default 1 MiB): how much output a `&pty` job
+  keeps. Older output is dropped, so a long-running terminal session
+  (`htop`, a shell, on your machine or on a host serving `@host` jobs)
+  no longer grows memory without end. `attach()` starts from the
+  oldest kept byte and asks the program to redraw. Plain jobs keep all
+  their output, as before. A job's status has a new `output_start`
+  field saying where its kept output begins.
+- `finished_jobs_limit` (default 100): how many finished jobs stay in
+  `/jobs` and `ps()`. Before, every job stayed, with all its output,
+  until 9sh exited. Jobs finished in the last minute are always kept,
+  and a job record you hold keeps working after its job leaves the
+  listing.
+- Both are set in `config.ky` (new installs get them listed) or at the
+  prompt, take effect at the next prompt, and accept `0` for no limit.
+- `ctl signal WINCH`, to ask a pty job's program to redraw.
+- A guide, [docs/guide.md](docs/guide.md), that teaches 9sh from the
+  first launch to working on other machines from your terminal or 9mux
+  pane, with every example run against a real 9sh. The README links to
+  it from the top.
+- A full reference, [docs/reference.md](docs/reference.md): every
+  builtin, keyword, setting and TUI key, grouped by task. It's generated
+  from the same text `help(name)` and the `?` screen show, and a test
+  fails if it falls behind.
+- `9sh -fingerprint` prints this install's identity fingerprint, the
+  line a host needs in its `~/.config/9/authorized-peers`. Before, the
+  only way to get it was `9vcs identity show`.
+- `dial(addr, fingerprint)` connects to a new host only if it presents
+  that fingerprint, and remembers it. Inside the TUI a new host can now
+  be trusted at all: the trust question used to read from a stdin the
+  TUI owns, so dialing a new host there hung. Now the TUI refuses with
+  the offered fingerprint and the `dial(...)` line to use once you've
+  checked it; the plain REPL still asks.
+- `attach(/n/host/jobs/3)`: attach by a job's directory, to get back
+  into a session after the record that started it is gone.
+- `ps(/n/host/jobs)` lists a bound host's jobs.
+- `help` and `fullscreen_programs` have reference entries, and `&pty`
+  has its own; a test now fails if any builtin has none.
+- The `?` help screen lists the Enter `~.` detach key and points to
+  the guide.
+- Release archives include `docs/` and `examples/`.
+
+### Changed
+
+- `to_str` turns a `%cmd`'s output (`Bytes`) into its text instead of a
+  `<N bytes>` summary, so command output can go on into `trim`,
+  `split` and the other string builtins. There was no way to do that
+  before.
+
+### Fixed
+
+- A program run on a host (`@host { %cmd }`, `&`, `&pty` and fullscreen
+  alike) got *your* environment and your `cd()` directory instead of
+  the host's: your `HOME` and `PATH`, and a directory that may not
+  exist there. It now gets the host's `/env` and runs where the host's
+  9sh runs.
+- `bind` with a failed `dial(...)` as its source said only "got error";
+  it now says why the dial failed.
+- `9sh -h` described the TUI as "the pane multiplexer".
+
 ## [0.18.0] - 2026-12-02
 
 ### Added

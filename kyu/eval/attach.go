@@ -2,10 +2,12 @@ package eval
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -57,6 +59,13 @@ type jobPtyFiles struct {
 	stdout    server.File
 	stdoutOff int64
 	ctl       server.File
+	status    server.File // nil in unit tests with fake files
+
+	// redraw: the view starts after output the job dropped (see
+	// pty_output_limit), so the first Resize also asks the program to
+	// redraw (SIGWINCH): the kept tail can start mid-screen.
+	redraw     bool
+	redrawOnce sync.Once
 
 	escapes bool
 
@@ -121,7 +130,21 @@ func jobPtyFilesFor(rec *value.Record, escapes bool) (*jobPtyFiles, error) {
 	if err != nil {
 		return nil, err
 	}
-	return newJobPtyFiles(stdinF.ctx, stdinF.file, stdoutF.file, ctlF.file, escapes), nil
+	statusF, err := jobFileBacking(rec, "status")
+	if err != nil {
+		return nil, err
+	}
+	files := newJobPtyFiles(stdinF.ctx, stdinF.file, stdoutF.file, ctlF.file, escapes)
+	files.status = statusF.file
+	// Start at the oldest kept byte: with pty_output_limit, the ones
+	// before it are gone.
+	if v, ok := status.Get("output_start"); ok {
+		if n, ok := v.(value.Int); ok && n > 0 {
+			files.stdoutOff = int64(n)
+			files.redraw = true
+		}
+	}
+	return files, nil
 }
 
 // rawBackedField is the common shape bytesField and textField (both in
@@ -141,6 +164,8 @@ func jobFileBacking(rec *value.Record, name string) (rawBackedField, error) {
 	case *bytesField:
 		return rawBackedField{ctx: f.ctx, file: f.file}, nil
 	case *textField:
+		return rawBackedField{ctx: f.ctx, file: f.file}, nil
+	case *jsonField:
 		return rawBackedField{ctx: f.ctx, file: f.file}, nil
 	default:
 		return rawBackedField{}, fmt.Errorf("attach: %q field has unexpected backing %T", name, b)
@@ -192,6 +217,14 @@ func (f *jobPtyFiles) readOutput() {
 			}
 		}
 		if err != nil {
+			// Fell behind a pty_output_limit trim (the job printed more
+			// than the limit faster than it reached us): skip to the
+			// oldest kept byte instead of ending. Only forward, so this
+			// can't loop.
+			if start := f.outputStart(); start > f.stdoutOff {
+				f.stdoutOff = start
+				continue
+			}
 			select {
 			case f.chunks <- outChunk{err: err}:
 			case <-f.done:
@@ -199,6 +232,25 @@ func (f *jobPtyFiles) readOutput() {
 			return
 		}
 	}
+}
+
+// outputStart reads the job's status for the offset of its oldest kept
+// output byte, or 0 if it can't (no status file, unreadable).
+func (f *jobPtyFiles) outputStart() int64 {
+	if f.status == nil {
+		return 0
+	}
+	b, err := readAllFile(f.ctx, f.status)
+	if err != nil {
+		return 0
+	}
+	var st struct {
+		OutputStart int64 `json:"output_start"`
+	}
+	if json.Unmarshal(b, &st) != nil {
+		return 0
+	}
+	return st.OutputStart
 }
 
 // Write sends p to the job's stdin — reaching a real pty job's line
@@ -278,6 +330,9 @@ func (f *jobPtyFiles) Detached() bool { return f.detached.Load() }
 // size's own output order.
 func (f *jobPtyFiles) Resize(rows, cols int) error {
 	_, err := f.ctl.Write(f.ctx, 0, []byte(fmt.Sprintf("resize %d %d", rows, cols)))
+	if err == nil && f.redraw {
+		f.redrawOnce.Do(func() { _, _ = f.ctl.Write(f.ctx, 0, []byte("signal WINCH")) })
+	}
 	return err
 }
 
@@ -449,9 +504,21 @@ func biAttach(env *Env, args []value.Value) (value.Value, error) {
 	if len(args) != 1 {
 		return nil, fmt.Errorf("attach: expected 1 argument (a job), got %d", len(args))
 	}
-	rec, ok := args[0].(*value.Record)
-	if !ok {
-		return nil, fmt.Errorf("attach: expected a job record, got %s", args[0].Kind())
+	var rec *value.Record
+	switch v := args[0].(type) {
+	case *value.Record:
+		rec = v
+	case value.Path:
+		// A job's directory: /jobs/3 here, or /n/srv/jobs/3 on a host.
+		// What gets a session back after the record that started it is
+		// gone — a restarted 9sh, or another 9mux pane.
+		r, err := jobRecordAtPath(env, v)
+		if err != nil {
+			return nil, fmt.Errorf("attach: %s: %w", v, err)
+		}
+		rec = r
+	default:
+		return nil, fmt.Errorf("attach: expected a job record or a job's directory (e.g. /n/host/jobs/3), got %s", args[0].Kind())
 	}
 	files, err := jobPtyFilesFor(rec, true)
 	if err != nil {
@@ -461,4 +528,37 @@ func biAttach(env *Env, args []value.Value) (value.Value, error) {
 		return nil, fmt.Errorf("attach: %w", err)
 	}
 	return value.Null{}, nil
+}
+
+// jobRecordAtPath builds the live record for the job directory at path
+// (e.g. /jobs/3 or /n/host/jobs/3), the same record & returned when the
+// job was started.
+func jobRecordAtPath(env *Env, path value.Path) (*value.Record, error) {
+	namespace := env.Namespace()
+	if namespace == nil {
+		return nil, fmt.Errorf("no namespace attached")
+	}
+	ctx := context.Background()
+	root, err := namespace.Attach(ctx, "9sh", "")
+	if err != nil {
+		return nil, err
+	}
+	var parts []string
+	for _, p := range strings.Split(string(path), "/") {
+		if p != "" {
+			parts = append(parts, p)
+		}
+	}
+	base, err := walkAll(ctx, root, parts)
+	if err != nil {
+		return nil, err
+	}
+	// Must look like a job directory: its status file is what every
+	// job has and nothing else under a job root does.
+	st, err := base.Walk(ctx, "status")
+	if err != nil {
+		return nil, fmt.Errorf("not a job directory (no status file)")
+	}
+	st.Close()
+	return buildJobRecord(ctx, base)
 }

@@ -72,19 +72,22 @@ type InprocFunc func(ctx context.Context, stdin io.Reader, stdout, stderr io.Wri
 // codec exists (see kyu/eval/external.go's renderForExternal for the same
 // deferral on the %cmd side).
 type Status struct {
-	ID         int       `json:"id"`
-	Kind       Kind      `json:"kind"`
-	State      State     `json:"state"`
-	Argv       []string  `json:"argv,omitempty"`
-	Pid        int       `json:"pid,omitempty"`
-	ExitCode   *int      `json:"exit_code,omitempty"`
-	Signal     string    `json:"signal,omitempty"`
-	Err        string    `json:"error,omitempty"`
-	Detached   bool      `json:"detached,omitempty"`
-	Pty        bool      `json:"pty,omitempty"`
-	Cwd        string    `json:"cwd,omitempty"`
-	StartedAt  time.Time `json:"started_at,omitzero"`
-	FinishedAt time.Time `json:"finished_at,omitzero"`
+	ID       int      `json:"id"`
+	Kind     Kind     `json:"kind"`
+	State    State    `json:"state"`
+	Argv     []string `json:"argv,omitempty"`
+	Pid      int      `json:"pid,omitempty"`
+	ExitCode *int     `json:"exit_code,omitempty"`
+	Signal   string   `json:"signal,omitempty"`
+	Err      string   `json:"error,omitempty"`
+	Detached bool     `json:"detached,omitempty"`
+	Pty      bool     `json:"pty,omitempty"`
+	// OutputStart is the offset of the oldest stdout byte still kept:
+	// 0 unless pty_output_limit has dropped some (see growBuf).
+	OutputStart int64     `json:"output_start"`
+	Cwd         string    `json:"cwd,omitempty"`
+	StartedAt   time.Time `json:"started_at,omitzero"`
+	FinishedAt  time.Time `json:"finished_at,omitzero"`
 }
 
 type Job struct {
@@ -147,6 +150,7 @@ func (j *Job) Status() Status {
 		Argv: append([]string(nil), j.argv...),
 		Pid:  j.pid, ExitCode: j.exitCode, Signal: j.lastSignal, Err: j.errMsg, Detached: j.detached,
 		Pty: j.usePty, Cwd: j.cwd, StartedAt: j.startedAt, FinishedAt: j.finishedAt,
+		OutputStart: j.stdout.Start(),
 	}
 }
 
@@ -285,6 +289,9 @@ var signalByName = map[string]syscall.Signal{
 	"TERM": syscall.SIGTERM, "INT": syscall.SIGINT, "HUP": syscall.SIGHUP,
 	"KILL": syscall.SIGKILL, "STOP": syscall.SIGSTOP, "CONT": syscall.SIGCONT,
 	"USR1": syscall.SIGUSR1, "USR2": syscall.SIGUSR2, "QUIT": syscall.SIGQUIT,
+	// WINCH asks a pty job's programs to redraw (attach() sends it when
+	// joining a stream whose start was dropped; see pty_output_limit).
+	"WINCH": syscall.SIGWINCH,
 }
 
 // Ctl dispatches one control command — see the design doc's job-control
@@ -492,6 +499,7 @@ func (j *Job) startSubprocessPty(ctx context.Context) error {
 	j.proc = cmd
 	j.ptyMaster = master
 	j.mu.Unlock()
+	j.stdout.setLimit(j.mgr.PtyOutputLimit())
 	j.appendEvent()
 
 	copyDone := make(chan struct{})
@@ -598,6 +606,7 @@ func (j *Job) finish(state State, exitCode *int, signal, errMsg string) {
 	j.stderr.Close()
 	j.events.Close()
 	j.notifyFinished()
+	j.mgr.pruneFinished()
 }
 
 func (j *Job) kill() error {
@@ -617,6 +626,7 @@ func (j *Job) kill() error {
 		j.stderr.Close()
 		j.events.Close()
 		j.notifyFinished()
+		j.mgr.pruneFinished()
 		return nil
 	}
 	j.killed = true
@@ -692,10 +702,116 @@ type Manager struct {
 	nextID   int
 	jobs     map[int]*Job
 	onFinish func(Status)
+
+	ptyOutputLimit int // bytes of stdout a pty job keeps; 0 = no limit
+	finishedLimit  int // finished jobs kept in /jobs; 0 = no limit
+	now            func() time.Time
 }
 
+// Defaults for the two limits, used until SetLimits says otherwise (kyu's
+// pty_output_limit and finished_jobs_limit; see kyu/eval's
+// syncJobLimits).
+const (
+	DefaultPtyOutputLimit = 1 << 20 // 1 MiB: plenty to redraw a screen on re-attach
+	DefaultFinishedLimit  = 100
+)
+
+// finishedGrace is how long a finished job is kept regardless of
+// finishedLimit: whoever ran it may still be about to open its files (a
+// foreground %cmd reads stdout only after its wait file returns), and
+// pruning it in between would lose that output.
+const finishedGrace = time.Minute
+
 func NewManager() *Manager {
-	return &Manager{jobs: map[int]*Job{}}
+	return &Manager{
+		jobs:           map[int]*Job{},
+		ptyOutputLimit: DefaultPtyOutputLimit,
+		finishedLimit:  DefaultFinishedLimit,
+		now:            time.Now,
+	}
+}
+
+// SetLimits sets how much stdout a pty job keeps (bytes) and how many
+// finished jobs stay in /jobs; 0 means no limit, a negative value is
+// treated as 0. A running pty job's buffer follows a changed output
+// limit at once, and finished jobs over the new count go now.
+func (m *Manager) SetLimits(ptyOutput, finished int) {
+	m.mu.Lock()
+	changed := m.ptyOutputLimit != max(ptyOutput, 0)
+	m.ptyOutputLimit = max(ptyOutput, 0)
+	m.finishedLimit = max(finished, 0)
+	var ptyJobs []*Job
+	if changed {
+		for _, j := range m.jobs {
+			ptyJobs = append(ptyJobs, j)
+		}
+	}
+	m.mu.Unlock()
+	for _, j := range ptyJobs {
+		j.mu.Lock()
+		running := j.ptyMaster != nil && !j.state.Terminal()
+		j.mu.Unlock()
+		if running {
+			j.stdout.setLimit(max(ptyOutput, 0))
+		}
+	}
+	m.pruneFinished()
+}
+
+// PtyOutputLimit is the current pty output limit (see SetLimits).
+func (m *Manager) PtyOutputLimit() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.ptyOutputLimit
+}
+
+// FinishedLimit is the current finished-job limit (see SetLimits).
+func (m *Manager) FinishedLimit() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.finishedLimit
+}
+
+// pruneFinished removes the oldest finished jobs from /jobs beyond
+// finishedLimit, skipping any that finished less than finishedGrace ago.
+// Removing a job only takes it out of the listing: files already open
+// on it (a kyu job record, an attach) keep working, and its memory goes
+// once the last of them is closed. Its history line was already written
+// by the OnFinish hook. Runs whenever a job finishes and on SetLimits.
+func (m *Manager) pruneFinished() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.finishedLimit == 0 {
+		return
+	}
+	type done struct {
+		id  int
+		end time.Time
+	}
+	var finished []done
+	for id, j := range m.jobs {
+		j.mu.Lock()
+		if j.state.Terminal() {
+			finished = append(finished, done{id, j.finishedAt})
+		}
+		j.mu.Unlock()
+	}
+	if len(finished) <= m.finishedLimit {
+		return
+	}
+	// Newest first; ties broken by ID, so the order is stable.
+	sort.Slice(finished, func(a, b int) bool {
+		if !finished[a].end.Equal(finished[b].end) {
+			return finished[a].end.After(finished[b].end)
+		}
+		return finished[a].id > finished[b].id
+	})
+	cutoff := m.now().Add(-finishedGrace)
+	for _, f := range finished[m.finishedLimit:] {
+		if f.end.Before(cutoff) {
+			delete(m.jobs, f.id)
+		}
+	}
 }
 
 // OnFinish registers fn to be called, on its own goroutine, whenever

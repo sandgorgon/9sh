@@ -83,7 +83,32 @@ func (c *Conn) Close() error { return c.client.Close() }
 // two shapes can never collide: a TCP address never starts with "/" and
 // never carries a "unix:" prefix.
 func Dial(ctx context.Context, addr string) (*Conn, error) {
+	return DialWith(ctx, addr, DialOptions{Prompt: os.Stdin})
+}
+
+// DialOptions adjusts how DialWith decides to trust a host:port peer it
+// has no pin for yet. Neither applies to a Unix socket, whose own file
+// permissions are the trust boundary.
+type DialOptions struct {
+	// Fingerprint, if set, is the fingerprint the peer must present
+	// (checked out of band: `9sh -fingerprint` on that host). A new
+	// peer that matches is pinned in known-peers without asking; one
+	// that doesn't is refused. A peer already pinned must match both.
+	Fingerprint string
+	// Prompt is where to ask "trust this peer?" for a new peer with no
+	// Fingerprint given. nil means don't ask: refuse, with an error
+	// that shows the presented fingerprint and how to pin it — what
+	// the interactive TUI needs, since its keyboard isn't a plain stdin
+	// a prompt could read from.
+	Prompt io.Reader
+}
+
+// DialWith is Dial with explicit trust options (see DialOptions).
+func DialWith(ctx context.Context, addr string, opts DialOptions) (*Conn, error) {
 	if path, ok := unixSocketPath(addr); ok {
+		if opts.Fingerprint != "" {
+			return nil, fmt.Errorf("remote: %s is a Unix socket: a fingerprint only applies to a host:port peer", path)
+		}
 		return dialUnix(ctx, path)
 	}
 	id, err := auth.Load()
@@ -98,7 +123,7 @@ func Dial(ctx context.Context, addr string) (*Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	return dialTCP(ctx, id, knownPeersPath, known, addr, os.Stdin)
+	return dialTCPOpts(ctx, id, knownPeersPath, known, addr, opts)
 }
 
 // unixSocketPath reports whether addr names a Unix-domain socket rather
@@ -166,10 +191,14 @@ func dialUnix(ctx context.Context, path string) (*Conn, error) {
 // env-derived paths, which can't safely vary per goroutine) and inject a
 // canned prompt response instead of a real terminal.
 func dialTCP(ctx context.Context, id *auth.Identity, knownPeersPath string, known auth.KnownPeers, addr string, prompt io.Reader) (*Conn, error) {
+	return dialTCPOpts(ctx, id, knownPeersPath, known, addr, DialOptions{Prompt: prompt})
+}
+
+func dialTCPOpts(ctx context.Context, id *auth.Identity, knownPeersPath string, known auth.KnownPeers, addr string, opts DialOptions) (*Conn, error) {
 	var verifyErr error
 	var peerFP string
 	accept := func(presented string) bool {
-		if err := verifyPeer(knownPeersPath, known, addr, presented, prompt); err != nil {
+		if err := verifyPeer(knownPeersPath, known, addr, presented, opts); err != nil {
 			verifyErr = err
 			return false
 		}
@@ -211,13 +240,24 @@ func dialTCP(ctx context.Context, id *auth.Identity, knownPeersPath string, know
 // fingerprint for an address already vouched for is exactly what TOFU
 // exists to catch loudly, not paper over. Mirrors 9vcs's cmd/9vcs/
 // sync.go verifyPeer.
-func verifyPeer(knownPeersPath string, known auth.KnownPeers, addr, presented string, prompt io.Reader) error {
+func verifyPeer(knownPeersPath string, known auth.KnownPeers, addr, presented string, opts DialOptions) error {
+	expect := strings.ToLower(strings.TrimSpace(opts.Fingerprint))
+	if expect != "" && presented != expect {
+		return fmt.Errorf("fingerprint mismatch for %s\n  expected:  %s\n  presented: %s\nthis is not the peer you checked; don't connect until you know why", addr, expect, presented)
+	}
 	if fp, ok := known[addr]; ok {
 		if presented != fp {
 			return fmt.Errorf("REMOTE FINGERPRINT HAS CHANGED for %s\n  known:     %s\n  presented: %s\nsomeone may be impersonating this peer, or it legitimately regenerated its identity", addr, fp, presented)
 		}
 		return nil
 	}
+	if expect != "" {
+		return auth.RememberPeer(knownPeersPath, addr, presented)
+	}
+	if opts.Prompt == nil {
+		return fmt.Errorf("%s is a new peer, presenting fingerprint\n  %s\ncheck it on that host (`9sh -fingerprint` there), then connect with dial(%q, %q) to trust it", addr, presented, addr, presented)
+	}
+	prompt := opts.Prompt
 	trust, err := promptTrustPeer(prompt, addr, presented)
 	if err != nil {
 		return fmt.Errorf("reading trust prompt response: %w", err)

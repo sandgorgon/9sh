@@ -33,6 +33,23 @@ dial_failed := !maybe_peer
 #   bind h, /n/otherhost
 #   @otherhost { %sh "-c" "echo hi" & } | wait
 #
+# Another machine is the same, over mutual TLS. Once per host: put
+# `9sh -fingerprint`'s output (run here) in the host's
+# ~/.config/9/authorized-peers with a permission (`<fp> write`), start
+# `9sh -listen :2049` there, and dial it with the fingerprint
+# `9sh -fingerprint` prints *there* (later dials need only the address):
+#
+#   bind dial("buildbox:2049", "<buildbox's fingerprint>"), /n/buildbox
+#   @buildbox { %uptime } | to_str | trim     # runs on buildbox
+#   cp(/n/buildbox/local/build.log, /local)   # its files are paths here
+#   s := @buildbox { %bash &pty }             # a session that stays
+#   attach(s)                                 # Enter ~. to detach
+#   ps(/n/buildbox/jobs)                      # buildbox's jobs
+#   attach(/n/buildbox/jobs/3)                # back in, by path
+#
+# A program run there gets buildbox's environment and directory, not
+# this session's. docs/guide.md, section 10, walks through all of it.
+#
 # @host{} re-roots job creation at the bound remote's own /jobs for
 # the block -- a "proxy job" is nothing more than that, no separate
 # remote-job protocol. The operand is a mount point, a Path like bind's

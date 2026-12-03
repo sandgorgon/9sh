@@ -239,7 +239,11 @@ func runExternalViaJob(env *Env, name string, args []string, in value.Value) (va
 	// A prior cd(...) overrides the job's default cwd (its own process's
 	// os.Getwd(), see job.New) — only written when set, matching argv's
 	// "small config file written once before ctl start" shape.
-	if cwd := env.Cwd(); cwd != "" {
+	cwd, envVars, err := jobCwdAndEnv(ctx, env, jobRoot)
+	if err != nil {
+		return nil, fmt.Errorf("%%%s: reading /env: %w", name, err)
+	}
+	if cwd != "" {
 		cwdFile, err := openFile(ctx, root, p9.OWRITE, jobPath(jobRoot, id, "cwd")...)
 		if err != nil {
 			return nil, err
@@ -258,9 +262,7 @@ func runExternalViaJob(env *Env, name string, args []string, in value.Value) (va
 	// /env bound — mainly tests that don't go through cmd/9sh's full
 	// bootstrap) skips the write entirely, so the job's own env stays
 	// unset and still inherits normally, unchanged from before this.
-	if envVars, err := envSlice(ctx, namespace); err != nil {
-		return nil, fmt.Errorf("%%%s: reading /env: %w", name, err)
-	} else if envVars != nil {
+	if envVars != nil {
 		envFile, err := openFile(ctx, root, p9.OWRITE, jobPath(jobRoot, id, "env")...)
 		if err != nil {
 			return nil, err

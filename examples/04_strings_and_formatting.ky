@@ -1,7 +1,7 @@
 # String builtins -- split/trim/replace/join/contains/starts_with/
 # ends_with/index_of -- plus the pad_*/repeat/len group for building
 # exact-width output (format is for free-text templating instead),
-# and to_int for crossing the String/number boundary. skip/first
+# and to_int/to_str for crossing the String/number boundary. skip/first
 # (data-pipeline builtins, not string-specific) pick fields back out
 # of the split List.
 
@@ -20,7 +20,13 @@ greeting := format("hello {}, you're a {} with {} year(s) on the team", name, ro
 # Unparseable input is an ErrorVal, not a hard error.
 years_worked := years_str | to_int
 years_from_now := years_worked + 5
-years_from_now_str := years_from_now | format("{}")
+# to_str goes the other way: any value as a String, for building text
+# with + (which never converts on its own: "a" + 1 is an error).
+years_from_now_str := years_from_now | to_str
+
+# A %cmd's output is Bytes, not a String; to_str turns it into its text
+# so the string builtins work on it.
+from_cmd := %echo "  Alice  " | to_str | trim
 
 # A fixed-width two-column report: pad_right for alignment, repeat for
 # a separator rule -- the pad_*/repeat/len group is for an exact line
@@ -35,7 +41,7 @@ row3 := pad_right(width, "YEARS FROM NOW") + years_from_now_str
 report := header + "\n" + rule + "\n" + row1 + "\n" + row2 + "\n" + row3
 
 format(
-    "{}\n\nfields: {} (\"role\" is at index {}); name contains \"lice\": {}, starts_with \"Al\": {}, ends_with \"ce\": {}, {} runes long",
+    "{}\n\nfields: {} (\"role\" is at index {}); name contains \"lice\": {}, starts_with \"Al\": {}, ends_with \"ce\": {}, {} runes long; %echo's output as text matches name: {}",
     report,
     fields,
     fields | index_of(role),
@@ -43,4 +49,5 @@ format(
     name | starts_with("Al"),
     name | ends_with("ce"),
     name | len,
+    from_cmd == name,
 )

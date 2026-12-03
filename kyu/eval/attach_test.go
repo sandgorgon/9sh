@@ -14,6 +14,7 @@ import (
 
 	"github.com/sandgorgon/9p/server"
 	"github.com/sandgorgon/9sh/job"
+	"github.com/sandgorgon/9sh/kyu/value"
 )
 
 // syncBuffer is bytes.Buffer plus a mutex: attachCopyLoop writes to its
@@ -331,4 +332,141 @@ func readUntilContains(t *testing.T, files *jobPtyFiles, want string, timeout ti
 		}
 	}
 	return buf.String(), errors.New("timed out waiting for output")
+}
+
+// --- pty_output_limit / finished_jobs_limit reach the job manager ---
+
+func TestJobLimitSettingsReachTheManager(t *testing.T) {
+	env, mgr := jobsEnvWithManager(t)
+	runEnv(t, `1`, env)
+	if mgr.PtyOutputLimit() != job.DefaultPtyOutputLimit || mgr.FinishedLimit() != job.DefaultFinishedLimit {
+		t.Fatalf("unset: limits %d/%d, want the defaults", mgr.PtyOutputLimit(), mgr.FinishedLimit())
+	}
+	runEnv(t, `pty_output_limit := 5000`, env)
+	runEnv(t, `finished_jobs_limit := 0`, env)
+	if mgr.PtyOutputLimit() != 5000 || mgr.FinishedLimit() != 0 {
+		t.Fatalf("after setting: limits %d/%d, want 5000/0", mgr.PtyOutputLimit(), mgr.FinishedLimit())
+	}
+	// A bad value falls back to the default instead of breaking anything.
+	runEnv(t, `pty_output_limit := "big"`, env)
+	runEnv(t, `finished_jobs_limit := -3`, env)
+	if mgr.PtyOutputLimit() != job.DefaultPtyOutputLimit || mgr.FinishedLimit() != job.DefaultFinishedLimit {
+		t.Fatalf("bad values: limits %d/%d, want the defaults", mgr.PtyOutputLimit(), mgr.FinishedLimit())
+	}
+}
+
+// --- attach after output was dropped ---
+
+// droppingOut is a pty job's stdout after pty_output_limit dropped
+// everything before start: reads below it fail, as growBuf's do.
+type droppingOut struct {
+	server.File
+	start int64
+	data  string // the bytes from start on
+}
+
+func (f *droppingOut) Read(ctx context.Context, off int64, p []byte) (int, error) {
+	if off < f.start {
+		return 0, &job.DroppedError{Start: f.start}
+	}
+	if i := off - f.start; i < int64(len(f.data)) {
+		return copy(p, f.data[i:]), nil
+	}
+	return 0, io.EOF
+}
+
+type statusFile struct {
+	server.File
+	json string
+}
+
+func (f *statusFile) Read(ctx context.Context, off int64, p []byte) (int, error) {
+	if off >= int64(len(f.json)) {
+		return 0, io.EOF
+	}
+	return copy(p, f.json[off:]), nil
+}
+
+// A reader that fell behind skips to the oldest kept byte instead of
+// ending the session.
+func TestAttachSkipsAheadPastDroppedOutput(t *testing.T) {
+	files := newJobPtyFiles(context.Background(), &recordFile{}, &droppingOut{start: 5000, data: "kept tail"}, nil, false)
+	files.status = &statusFile{json: `{"id":1,"state":"running","output_start":5000}`}
+	out, err := io.ReadAll(files)
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	if string(out) != "kept tail" {
+		t.Fatalf("read %q, want the kept tail", out)
+	}
+}
+
+// With no status to say where output starts, a dropped read is an error,
+// not a silent loop.
+func TestAttachDroppedWithoutStatusIsAnError(t *testing.T) {
+	files := newJobPtyFiles(context.Background(), &recordFile{}, &droppingOut{start: 5000, data: "x"}, nil, false)
+	if _, err := io.ReadAll(files); err == nil {
+		t.Fatal("expected an error")
+	}
+}
+
+// End to end through a real job record: a &pty job that printed past
+// its limit is attached from the oldest kept byte, and the program is
+// asked to redraw.
+func TestAttachRecordStartsAtOutputStartAndAsksForRedraw(t *testing.T) {
+	skipUnlessOnPath(t, "sh")
+	skipUnlessOnPath(t, "head")
+	env, mgr := jobsEnvWithManager(t)
+	runEnv(t, `pty_output_limit := 8192`, env)
+	v := runEnv(t, `%sh "-c" "n=0; trap 'n=$((n+1)); echo winch-$n' WINCH; head -c 60000 /dev/zero | tr '\\0' x; echo; echo tail-end; while true; do sleep 0.05; done" &pty`, env)
+	rec := v.(*value.Record)
+	t.Cleanup(func() {
+		for _, j := range mgr.List() {
+			j.Ctl("kill")
+		}
+	})
+	deadline := time.Now().Add(5 * time.Second)
+	var start int64
+	for time.Now().Before(deadline) {
+		if j := mgr.List(); len(j) == 1 {
+			if st := j[0].Status(); st.OutputStart > 0 {
+				start = st.OutputStart
+				break
+			}
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if start == 0 {
+		t.Fatal("the job never dropped output past its 8192-byte limit")
+	}
+	// Give the job its size now, so attaching doesn't change it: the
+	// kernel's own SIGWINCH (winch-1, from this resize) must not be what
+	// the test sees, only attach's explicit redraw request (winch-2).
+	if err := mgr.List()[0].Ctl("resize 24 80"); err != nil {
+		t.Fatalf("resize: %v", err)
+	}
+	time.Sleep(300 * time.Millisecond) // let "tail-end" and winch-1 land
+
+	files, err := jobPtyFilesFor(rec, true)
+	if err != nil {
+		t.Fatalf("jobPtyFilesFor: %v", err)
+	}
+	defer files.Close()
+	if files.stdoutOff < start {
+		t.Fatalf("attach starts at %d, before the oldest kept byte %d", files.stdoutOff, start)
+	}
+	if err := files.Resize(24, 80); err != nil {
+		t.Fatalf("Resize: %v", err)
+	}
+	// Reads block while the job is quiet; closing the view after the
+	// deadline makes them end, so a missing redraw fails instead of hanging.
+	timer := time.AfterFunc(5*time.Second, func() { files.Close() })
+	defer timer.Stop()
+	out, err := readUntilContains(t, files, "winch-2", 5*time.Second)
+	if err != nil {
+		t.Fatalf("no redraw request reached the program: %v (output ends %q)", err, out[max(0, len(out)-80):])
+	}
+	if !strings.Contains(out, "tail-end") {
+		t.Fatalf("kept tail %q should include the latest output", out)
+	}
 }

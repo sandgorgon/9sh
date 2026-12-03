@@ -28,6 +28,28 @@ func (e *Env) EnvSlice(ctx context.Context) ([]string, error) {
 }
 
 func envSlice(ctx context.Context, namespace *ns.Namespace) ([]string, error) {
+	return envSliceAt(ctx, namespace, []string{"env"})
+}
+
+// jobCwdAndEnv is the working directory and environment to give a new
+// subprocess job under jobRoot. A local job gets this session's cd()
+// and /env. A job on a host (@host { ... }) gets the host's own: its
+// /env, read through the mount, and the directory its 9sh runs in (no
+// cwd written) — your local HOME, PATH or cd() directory mean nothing
+// there.
+func jobCwdAndEnv(ctx context.Context, env *Env, jobRoot []string) (cwd string, envVars []string, err error) {
+	if _, ok := isProxyJobRoot(jobRoot); ok {
+		hostEnv := append(append([]string(nil), jobRoot[:len(jobRoot)-1]...), "env")
+		envVars, err = envSliceAt(ctx, env.Namespace(), hostEnv)
+		return "", envVars, err
+	}
+	envVars, err = envSlice(ctx, env.Namespace())
+	return env.Cwd(), envVars, err
+}
+
+// envSliceAt is envSlice for the /env-shaped directory at dir. A
+// missing directory is nil, nil: the job keeps its default environment.
+func envSliceAt(ctx context.Context, namespace *ns.Namespace, dir []string) ([]string, error) {
 	if namespace == nil {
 		return nil, nil
 	}
@@ -35,7 +57,7 @@ func envSlice(ctx context.Context, namespace *ns.Namespace) ([]string, error) {
 	if err != nil {
 		return nil, nil
 	}
-	envDir, err := walkAll(ctx, root, []string{"env"})
+	envDir, err := walkAll(ctx, root, dir)
 	if err != nil {
 		return nil, nil
 	}
@@ -45,7 +67,7 @@ func envSlice(ctx context.Context, namespace *ns.Namespace) ([]string, error) {
 	}
 	out := make([]string, 0, len(entries))
 	for _, ent := range entries {
-		f, err := openFile(ctx, root, p9.OREAD, "env", ent.Name)
+		f, err := openFile(ctx, root, p9.OREAD, append(append([]string(nil), dir...), ent.Name)...)
 		if err != nil {
 			return nil, fmt.Errorf("envSlice: opening %s: %w", ent.Name, err)
 		}

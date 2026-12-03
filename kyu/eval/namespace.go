@@ -29,6 +29,11 @@ func evalBindStmt(st *ast.BindStmt, env *Env) (value.Value, error) {
 	if err != nil {
 		return nil, err
 	}
+	// A failed dial(...) (or anything else that produced an error value)
+	// says why it failed; pass that on rather than "got error".
+	if ev, ok := srcVal.(value.ErrorVal); ok {
+		return nil, fmt.Errorf("bind: %s", ev.Msg)
+	}
 	dstVal, err := evalExpr(st.Dst, env)
 	if err != nil {
 		return nil, err
@@ -251,7 +256,11 @@ func startSubprocessJob(env *Env, label string, argv []string, pty bool) (*value
 	// A prior cd(...) overrides the job's default cwd (its own process's
 	// os.Getwd(), see job.New) — only written when set, matching argv's
 	// "small config file written once before ctl start" shape.
-	if cwd := env.Cwd(); cwd != "" {
+	cwd, envVars, err := jobCwdAndEnv(ctx, env, jobRoot)
+	if err != nil {
+		return nil, fmt.Errorf("%s: reading /env: %w", label, err)
+	}
+	if cwd != "" {
 		cwdFile, err := openFile(ctx, root, p9.OWRITE, jobPath(jobRoot, id, "cwd")...)
 		if err != nil {
 			return nil, err
@@ -265,9 +274,7 @@ func startSubprocessJob(env *Env, label string, argv []string, pty bool) (*value
 	// See runExternalViaJob's identical block: the job protocol's "env"
 	// file is already fully wired, this just populates it from /env's
 	// current contents before start.
-	if envVars, err := envSlice(ctx, namespace); err != nil {
-		return nil, fmt.Errorf("%s: reading /env: %w", label, err)
-	} else if envVars != nil {
+	if envVars != nil {
 		envFile, err := openFile(ctx, root, p9.OWRITE, jobPath(jobRoot, id, "env")...)
 		if err != nil {
 			return nil, err

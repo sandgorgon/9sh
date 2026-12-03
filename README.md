@@ -15,6 +15,11 @@ namespace, that namespace is per-process and built purely by `bind` (no
 FUSE, no OS mount table), and network transparency comes from 9P itself
 rather than a bolted-on remoting layer.
 
+**New to 9sh?** Read the [guide](docs/guide.md): it goes from the first
+launch to running programs on other machines from your own terminal.
+The [reference](docs/reference.md) lists every builtin, setting and key,
+and [`examples/`](examples/) has small scripts to run.
+
 ## Requirements
 
 - Go 1.26 or later.
@@ -34,8 +39,8 @@ curl -LO https://github.com/sandgorgon/9sh/releases/download/<tag>/9sh_<tag>_lin
 tar xzf 9sh_<tag>_linux_amd64.tar.gz
 ```
 
-That unpacks a directory with the `9sh` binary, `LICENSE`, and this
-`README.md`. Put the binary somewhere on your `PATH`.
+That unpacks a directory with the `9sh` binary, `LICENSE`, this
+`README.md`, the `docs/` guide and reference, and the `examples/`. Put the binary somewhere on your `PATH`.
 
 Or build from source:
 
@@ -63,14 +68,31 @@ something this binary hosts itself (see "Design" below for why).
 9sh> j | wait
 ```
 
-Prefer to learn by running real programs instead of reading prose? See
-[`examples/`](examples/) — twelve small, verified `.ky` scripts, one
-feature area each (namespace basics, jobs, data pipelines, strings,
-control flow, env/kyu vars, remote namespaces, file ops, namespace
-introspection and safety, regex and collections, pty jobs and
-`attach()`, host paths).
+To learn 9sh step by step, read the [guide](docs/guide.md). To look
+something up, [docs/reference.md](docs/reference.md) has every builtin,
+keyword, setting and TUI key (generated from the same text `help(name)`
+and the `?` screen show, so it's always current). To learn by running
+real programs, see [`examples/`](examples/) — twelve small, verified
+`.ky` scripts, one feature area each (namespace basics, jobs, data
+pipelines, strings, control flow, env/kyu vars, remote namespaces, file
+ops, namespace introspection and safety, regex and collections, pty jobs
+and `attach()`, host paths).
 
-What follows is a full language reference, organized by area so you
+### Command-line flags
+
+| Flag | Does |
+|---|---|
+| *(none)* | The interactive TUI in a terminal; a plain REPL when stdin isn't one |
+| `SCRIPT [ARGS...]` | Run a kyu script; `ARGS` are its `args` |
+| `-repl` | The plain line-based REPL, even in a terminal |
+| `-listen HOST:PORT` | Serve this namespace to authorized peers over mutual TLS (see [Remote hosts](#remote-hosts)) |
+| `-listen-root PATH` | With `-listen`: serve only `PATH`, as the peer's `/` |
+| `-listen-ro` | With `-listen`: peers can read but never change anything |
+| `-listen-unix PATH` | Serve this namespace on a Unix socket, to your own user only |
+| `-fingerprint` | Print this install's identity fingerprint, for a host's `authorized-peers` |
+| `-version` | Print the version |
+
+What follows covers each feature in depth, organized by area so you
 can jump to what you need instead of reading it as one wall of text:
 [Namespace and binding](#namespace-and-binding),
 [Jobs and processes](#jobs-and-processes),
@@ -320,7 +342,8 @@ can jump to what you need instead of reading it as one wall of text:
   `kind`, `state`, `argv`, `pid`, `exit_code`, `signal`, `error`,
   `detached`, `cwd`, `started_at`, `finished_at`) — the structured,
   no-checkout-needed view of `/jobs`' own `status` files, e.g.
-  `ps() | where { |j| j.state == "running" }`.
+  `ps() | where { |j| j.state == "running" }`. `ps(/n/host/jobs)` lists
+  a bound host's jobs instead, the ones `@host { ... }` started there.
 - `%cmd1 && %cmd2` / `%cmd1 || %cmd2` chain by real exit status, like a
   shell — `&&`'s right side runs only if the left command exited 0;
   `||`'s only if it didn't. Only a *bare* `%cmd` operand gets this —
@@ -390,8 +413,10 @@ can jump to what you need instead of reading it as one wall of text:
   (ssh's escape: `~.` at the start of a line) detaches back to the kyu
   prompt without touching the job itself; `~~` sends a literal `~`. The
   job keeps running, exactly like a real detached session, and the same
-  record can be attached again. (It used to be Ctrl-], which took a
-  common key from vim; inside the TUI it didn't detach at all.) Errors clearly for a non-pty job. Outside the interactive
+  record can be attached again. `attach` also takes a job's directory,
+  `attach(/n/host/jobs/3)`, which is how to get back into a session
+  after the record that started it is gone (a restarted 9sh, another
+  9mux pane). Errors clearly for a non-pty job. Outside the interactive
   TUI (plain `-repl` or a script), this puts the local terminal in raw
   mode and streams bytes directly, erroring if stdin isn't a real
   terminal. Inside the interactive TUI, it instead takes over the
@@ -418,6 +443,26 @@ can jump to what you need instead of reading it as one wall of text:
   `fullscreen_programs` entry is still how a *local* interactive
   program like `vim` gets the real screen, since there's no job/pty
   involved there at all.
+- Memory stays bounded for long-running sessions, on whichever 9sh runs
+  the jobs (yours, or the host's for `@host` jobs), by two settings in
+  `config.ky` (or typed at the prompt; either takes effect at the next
+  prompt, for running jobs too):
+  - `pty_output_limit := 1048576` (the default, 1 MiB): how much output
+    a `pty` job keeps. Older output is dropped, so an `htop` or shell
+    left open for days doesn't grow without end. `attach()` then starts
+    from the oldest kept byte and asks the program to redraw (SIGWINCH),
+    since the kept part can start mid-screen; a job's
+    `status.output_start` says where the kept output begins. Plain jobs
+    always keep all their output — it's data, and a foreground `%cmd`'s
+    value is read from it whole.
+  - `finished_jobs_limit := 100` (the default): how many finished jobs
+    stay in `/jobs` and `ps()`. Older ones leave the listing, and their
+    memory goes once nothing holds them open; a job record you still
+    hold keeps working, and their history lines stay. Jobs that
+    finished in the last minute are always kept, so whoever ran one can
+    still read its output.
+
+  `0` means no limit, for either.
 
 ## Language basics
 
@@ -469,7 +514,10 @@ can jump to what you need instead of reading it as one wall of text:
   templating, which is what `format` is for. `contains`/`index_of` work
   on a `List`/`Table` too (element equality), not just a substring
   check. `to_str(value)` turns any value into a String, the same text
-  `format("{}", value)` gives. `to_int(str)`/`to_float(str)` parse a String into a number —
+  `format("{}", value)` gives — except a `%cmd`'s output (`Bytes`),
+  which becomes its text, so `%hostname | to_str | trim` and
+  `%ls | to_str | trim | split("\n")` work (`format` shows `Bytes` as a
+  `<N bytes>` summary). `to_int(str)`/`to_float(str)` parse a String into a number —
   otherwise there'd be no way to do arithmetic on a script's own `args`,
   which are always `String`; an unparseable input is an `ErrorVal`, not
   a hard error. `round(places, number)` rounds to a fixed number of
@@ -520,6 +568,32 @@ protocol:
 9sh> bind h, /n/otherhost
 9sh> @otherhost { %sh "-c" "echo hi" & } | wait
 ```
+
+The [guide's section 10](docs/guide.md#10-work-on-another-machine) walks
+through the whole setup. In short, once per host:
+
+1. **Let your machine in.** `9sh -fingerprint` on your machine prints
+   its identity. Add it to the host's `~/.config/9/authorized-peers`
+   with a permission: `<fingerprint> write` (`read` only looks;
+   `propose` also writes files and runs programs, but can't delete or
+   rename; `write` is everything). The host reads this file when its
+   9sh starts.
+2. **Start 9sh on the host** with `9sh -listen :2049`, in a terminal
+   that stays open. There's no server-only mode yet; with no terminal,
+   `sleep infinity | 9sh -listen :2049 -repl > log 2>&1 &` keeps it up.
+3. **Dial it with its fingerprint** (`9sh -fingerprint` run *on the
+   host*): `bind dial("otherhost:2049", "<its fingerprint>"), /n/otherhost`.
+   9sh checks the host presents exactly that and remembers it in
+   `~/.config/9/known-peers`, so later dials need only the address. A new
+   host dialed without a fingerprint is refused in the TUI, with the
+   fingerprint it offered shown so you can compare (the TUI owns the
+   keyboard, so it can't ask); the plain `-repl` asks instead.
+
+A program run on a host gets the host's environment (its `/env`) and
+runs in the directory the host's 9sh runs in, never your local `cd()`
+or `setenv()` — your `HOME` or `PATH` mean nothing there.
+`ps(/n/otherhost/jobs)` lists the host's jobs, and
+`attach(/n/otherhost/jobs/3)` picks up a `&pty` session there by path.
 
 `@host { ... }` re-roots job creation at the bound remote's own `/jobs`
 for the block — a "proxy job" is nothing more than that.
@@ -701,8 +775,10 @@ one bootstrap, in this order, before any of your own code runs:
    `_9SH_UNIX_SOCK`. It's a snapshot, not a live view: `setenv()`
    writes into this snapshot, not into 9sh's real process environment.
 5. `/config` is bound — `~/.config/9/config/config.ky` is seeded with
-   defaults (`fullscreen_programs`, `native_programs`, `history_mode`)
-   the first time only; an existing file is never overwritten.
+   defaults (`fullscreen_programs`, `native_programs`, `history_mode`,
+   `pty_output_limit`, `finished_jobs_limit`) the first time only; an
+   existing file is never overwritten (a setting it doesn't list gets
+   its default).
 6. `/ns` is bound — a read-only view of this namespace's own binds
    (`/ns/binds`, `/ns/binds.json`, `/ns/log`, `/ns/log.json`); see
    `binds()` and `bind_log()`.
@@ -866,10 +942,12 @@ the other end is on this machine or somewhere else:
 Cross-machine traffic (`-listen`/`dial("host:port")`) always goes over
 mutual TLS: both sides present their standing `9auth` identity
 (`~/.config/9/identity.{key,cert}`, generated on first use), and an
-unrecognized peer's fingerprint prompts once to trust-and-remember it
-(`~/.config/9/known-peers`) — a later mismatch is always a loud refusal,
-never a silent pass. Only fingerprints listed in
-`~/.config/9/authorized-peers` can attach at all.
+unrecognized peer's fingerprint is trusted once — given to `dial` as
+its second argument, or confirmed at the plain REPL's prompt — and
+remembered (`~/.config/9/known-peers`); a later mismatch is always a
+loud refusal, never a silent pass. Only fingerprints listed in
+`~/.config/9/authorized-peers` can attach at all; `9sh -fingerprint`
+prints the one to list.
 
 **Serving less than everything.** By default `-listen` exposes the
 whole namespace to an authorized peer — `/env` (your environment

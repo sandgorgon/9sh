@@ -34,8 +34,19 @@ import (
 // race any "list then read" sequence over a live namespace has, and
 // not worth failing the whole call over.
 func biPs(env *Env, args []value.Value) (value.Value, error) {
-	if len(args) != 0 {
-		return nil, fmt.Errorf("ps: expected no arguments, got %d", len(args))
+	jobsPath := "/jobs"
+	switch len(args) {
+	case 0:
+	case 1:
+		// ps(/n/host/jobs): a host's jobs, the ones @host { %cmd & }
+		// starts there.
+		p, ok := args[0].(value.Path)
+		if !ok {
+			return nil, fmt.Errorf("ps: expected a job root Path (e.g. /n/host/jobs), got %s", args[0].Kind())
+		}
+		jobsPath = string(p)
+	default:
+		return nil, fmt.Errorf("ps: expected at most 1 argument (a job root), got %d", len(args))
 	}
 	namespace := env.Namespace()
 	if namespace == nil {
@@ -46,7 +57,7 @@ func biPs(env *Env, args []value.Value) (value.Value, error) {
 	if err != nil {
 		return nil, err
 	}
-	jobsDir, err := walkAll(ctx, root, splitPath("/jobs"))
+	jobsDir, err := walkAll(ctx, root, splitPath(jobsPath))
 	if err != nil {
 		return value.ErrorVal{Msg: fmt.Sprintf("ps: %v", err)}, nil
 	}

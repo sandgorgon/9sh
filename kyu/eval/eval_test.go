@@ -913,7 +913,18 @@ func TestToStr(t *testing.T) {
 			t.Errorf("%s = %#v, want String %q", c.src, v, c.want)
 		}
 	}
-	// Must agree with format("{}", v) for every kind, compound ones included.
+	// A %cmd's output (Bytes) becomes its text, so it can go on into
+	// string builtins — format("{}") still shows the "<N bytes>" summary.
+	env, _ := jobsEnvWithManager(t)
+	v := runEnv(t, `%echo "captured" | to_str | trim`, env)
+	if s, ok := v.(value.String); !ok || string(s) != "captured" {
+		t.Errorf(`%%echo "captured" | to_str | trim = %#v, want "captured"`, v)
+	}
+	v = runEnv(t, "k := { 6 * 7 } &\nk | wait\nk.stdout | to_str", env)
+	if s, ok := v.(value.String); !ok || string(s) != "42" {
+		t.Errorf("an in-process job's stdout | to_str = %#v, want \"42\"", v)
+	}
+	// Must agree with format("{}", v) for every kind, compound ones included. (Bytes excepted, above)
 	for _, lit := range []string{`42`, `3.5`, `"s"`, `[1, "a", [2]]`, `{a: 1, b: "x"}`, `/tmp/x`} {
 		a := run(t, "to_str("+lit+")")
 		b := run(t, `format("{}", `+lit+")")

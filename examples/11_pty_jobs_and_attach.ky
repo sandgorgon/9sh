@@ -26,7 +26,9 @@ j.ctl = "resize 40 120"
 j.stdin = "hello from a script\n"
 
 j | wait
-output := j.stdout
+# A pty echoes what's typed and ends lines with \r\n, like a terminal;
+# to_str turns the output bytes into text, then this keeps the lines.
+output := j.stdout | to_str | replace("\r", "") | trim | split("\n") | where { |l| l != "" }
 
 format(
     "job opted into a pty: {}; after resize+stdin scripting, its output was: {}",
@@ -42,8 +44,8 @@ format(
 # job's pty -- Ctrl-D/Ctrl-C/Ctrl-Z behave like a real terminal, window
 # size follows yours, and Enter then ~. (ssh's escape) detaches back to
 # the prompt without touching the job (~~ sends a literal ~). attach(j)
-# again picks it back up. It blocks until you detach or the job exits, which is
-# exactly why this script -- meant to run to completion on its own and
+# again picks it back up. It blocks until you detach or the job exits,
+# which is exactly why this script -- meant to run to completion on its own and
 # print one final summary, like every other example here -- doesn't
 # call it.
 #
@@ -61,3 +63,9 @@ format(
 #   attach(j)
 #
 # and a fullscreen program there just runs: @myhost { %htop }.
+#
+# Lost the record (restarted 9sh, or you're in another 9mux pane)? Find
+# the job and attach by its directory:
+#
+#   ps(/n/myhost/jobs) | where { |p| p.state == "running" }
+#   attach(/n/myhost/jobs/3)

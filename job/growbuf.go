@@ -2,6 +2,7 @@ package job
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"sync"
 )
@@ -21,11 +22,73 @@ import (
 // of file with the client's plain Read (or io.Copy through it), not
 // ReadAt, exactly as the two client methods are meant to be used
 // differently.
+//
+// With a limit (setLimit, > 0) it keeps only the most recent output:
+// once it holds more than the limit plus some slack (limitSlack), the
+// oldest bytes are dropped. Offsets stay absolute — base counts the
+// dropped bytes, so data holds [base, base+len(data)) — and a read at
+// an offset that was dropped fails with *DroppedError instead of
+// returning the wrong bytes. Only a pty job's stdout gets a limit (see
+// Job.startSubprocessPty): a terminal session only ever needs its
+// recent screen, while a plain job's output is data that must arrive
+// whole.
 type growBuf struct {
 	mu     sync.Mutex
 	cond   *sync.Cond
 	data   []byte
+	base   int64 // bytes dropped from the front so far
+	limit  int   // 0: keep everything
 	closed bool
+}
+
+// DroppedError is a read at an offset whose bytes a limited buffer
+// already dropped. Start is where the kept output now begins.
+type DroppedError struct{ Start int64 }
+
+func (e *DroppedError) Error() string {
+	return fmt.Sprintf("output before byte %d was dropped (pty_output_limit); it now starts there", e.Start)
+}
+
+// limitSlack is how far past its limit a buffer may grow before the
+// oldest bytes are dropped: trimming on every write would move the whole
+// buffer for each keystroke echo. So a limited buffer holds between
+// limit and limit+limitSlack(limit) bytes.
+func limitSlack(limit int) int {
+	return max(limit/4, 4096)
+}
+
+// setLimit sets (or, with 0, removes) the limit, trimming at once if the
+// buffer is already over it.
+func (b *growBuf) setLimit(limit int) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.limit = max(limit, 0)
+	b.trimLocked(true)
+}
+
+// trimLocked drops the oldest bytes down to the limit, when over it by
+// more than the slack (or at all, with now). Copies into a fresh slice
+// so the dropped bytes are really freed.
+func (b *growBuf) trimLocked(now bool) {
+	if b.limit == 0 || len(b.data) <= b.limit {
+		return
+	}
+	if !now && len(b.data) <= b.limit+limitSlack(b.limit) {
+		return
+	}
+	drop := len(b.data) - b.limit
+	kept := make([]byte, b.limit, b.limit+limitSlack(b.limit))
+	copy(kept, b.data[drop:])
+	b.data = kept
+	b.base += int64(drop)
+}
+
+// Start is the offset of the oldest byte still kept: 0 unless a limit
+// has dropped some.
+func (b *growBuf) Start() int64 {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.base
 }
 
 func newGrowBuf() *growBuf {
@@ -41,6 +104,7 @@ func (b *growBuf) Write(p []byte) (int, error) {
 		return 0, io.ErrClosedPipe
 	}
 	b.data = append(b.data, p...)
+	b.trimLocked(false)
 	b.cond.Broadcast()
 	return len(p), nil
 }
@@ -63,7 +127,15 @@ func (b *growBuf) Read(ctx context.Context, offset int64, p []byte) (int, error)
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
-	for offset >= int64(len(b.data)) {
+	for {
+		// Checked on every pass: a burst of output can trim past a
+		// reader's offset while it waits.
+		if offset < b.base {
+			return 0, &DroppedError{Start: b.base}
+		}
+		if offset < b.base+int64(len(b.data)) {
+			break
+		}
 		if b.closed {
 			return 0, io.EOF
 		}
@@ -81,5 +153,5 @@ func (b *growBuf) Read(ctx context.Context, offset int64, p []byte) (int, error)
 		b.cond.Wait()
 		close(woken)
 	}
-	return copy(p, b.data[offset:]), nil
+	return copy(p, b.data[offset-b.base:]), nil
 }

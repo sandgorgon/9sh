@@ -23,6 +23,7 @@ import (
 	"strings"
 	"time"
 
+	auth "github.com/sandgorgon/9auth"
 	"github.com/sandgorgon/9p/examples/dirfs"
 	"github.com/sandgorgon/9p/server"
 	"github.com/sandgorgon/tui/term"
@@ -57,7 +58,7 @@ func main() {
 // just a clean one.
 func run() int {
 	forceRepl := flag.Bool("repl", false,
-		"use the line-based REPL even when a real terminal is available (default: launch the pane multiplexer)")
+		"use the line-based REPL even when a real terminal is available (default: the interactive TUI)")
 	listenAddr := flag.String("listen", "",
 		"serve this shell's own namespace over mutual TLS on addr (host:port), so another 9sh can bind it at /n/<host> and run @host{} blocks against it — see package remote")
 	listenUnixPath := flag.String("listen-unix", "",
@@ -67,10 +68,21 @@ func run() int {
 	listenRO := flag.Bool("listen-ro", false,
 		"with -listen, refuse every write from a peer: they can read what -listen-root exposes but never change it")
 	showVersion := flag.Bool("version", false, "print the 9sh version and exit")
+	showFingerprint := flag.Bool("fingerprint", false,
+		"print this install's 9auth fingerprint and exit (creating the identity on first use) — what a server lists in its ~/.config/9/authorized-peers to let this 9sh -listen peer in")
 	flag.Parse()
 
 	if *showVersion {
 		fmt.Println("9sh " + version)
+		return 0
+	}
+	if *showFingerprint {
+		id, err := auth.Load()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "9sh: -fingerprint:", err)
+			return 1
+		}
+		fmt.Println(id.Fingerprint())
 		return 0
 	}
 

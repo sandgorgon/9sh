@@ -49,7 +49,6 @@ func init() {
 		"count":         biCount,
 		"error":         biError,
 		"wait":          biWait,
-		"dial":          biDial,
 		"dir":           biDir,
 		"host":          biHost,
 		"join_path":     biJoinPath,
@@ -124,15 +123,32 @@ func biHost(args []value.Value) (value.Value, error) {
 // matching runExternal's "a bad exec becomes a value flowing through the
 // pipeline" convention — dialing a peer that's down or that refuses this
 // identity is exactly that kind of ordinary, expected failure.
-func biDial(args []value.Value) (value.Value, error) {
-	if len(args) != 1 {
-		return nil, fmt.Errorf("dial: expected 1 argument (an address), got %d", len(args))
+//
+// dial(addr, fingerprint) pins the peer's expected fingerprint instead of
+// asking (see remote.DialOptions). Inside the interactive TUI there's no
+// asking at all — the TUI owns the keyboard, so a stdin prompt would
+// hang it — and a new peer is refused with its fingerprint and the
+// dial(addr, fingerprint) line to use once it's checked.
+func biDial(env *Env, args []value.Value) (value.Value, error) {
+	if len(args) != 1 && len(args) != 2 {
+		return nil, fmt.Errorf("dial: expected an address and optionally a fingerprint, got %d arguments", len(args))
 	}
 	addr, ok := args[0].(value.String)
 	if !ok {
 		return nil, fmt.Errorf("dial: expected a string address, got %s", args[0].Kind())
 	}
-	conn, err := remote.Dial(context.Background(), string(addr))
+	opts := remote.DialOptions{Prompt: os.Stdin}
+	if len(args) == 2 {
+		fp, ok := args[1].(value.String)
+		if !ok {
+			return nil, fmt.Errorf("dial: expected a string fingerprint, got %s", args[1].Kind())
+		}
+		opts.Fingerprint = string(fp)
+	}
+	if env.PassthroughBlocked() != "" {
+		opts.Prompt = nil
+	}
+	conn, err := remote.DialWith(context.Background(), string(addr), opts)
 	if err != nil {
 		return value.ErrorVal{Msg: fmt.Sprintf("dial: %v", err)}, nil
 	}
@@ -1159,8 +1175,14 @@ func biToStr(args []value.Value) (value.Value, error) {
 	if len(args) != 1 {
 		return nil, fmt.Errorf("to_str: expected exactly 1 argument, got %d", len(args))
 	}
-	if s, ok := args[0].(value.String); ok {
-		return s, nil
+	switch v := args[0].(type) {
+	case value.String:
+		return v, nil
+	case value.Bytes:
+		// A %cmd's output (or a job's stdout): its text, not the
+		// "<N bytes>" summary format("{}") shows, so output can go on
+		// into trim/split/contains like any String.
+		return value.String(v), nil
 	}
 	return value.String(args[0].String()), nil
 }

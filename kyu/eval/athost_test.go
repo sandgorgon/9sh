@@ -2,11 +2,15 @@ package eval
 
 import (
 	"context"
+	"fmt"
+	"github.com/sandgorgon/9p/examples/dirfs"
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -157,6 +161,13 @@ func TestAtHostWithoutBindFailsClearly(t *testing.T) {
 // through step by step.
 func setupAtHostTestPeer(t *testing.T) *Env {
 	t.Helper()
+	return setupAtHostTestPeerWith(t, nil)
+}
+
+// setupAtHostTestPeerWith is setupAtHostTestPeer with a hook to add to
+// the peer's namespace after its /jobs is bound.
+func setupAtHostTestPeerWith(t *testing.T, peer func(*ns.Namespace)) *Env {
+	t.Helper()
 	if _, err := exec.LookPath("sh"); err != nil {
 		t.Skip("no sh on PATH")
 	}
@@ -187,6 +198,9 @@ func setupAtHostTestPeer(t *testing.T) *Env {
 	remoteNamespace := nsfs.New()
 	if err := remoteNamespace.BindFS(job.New(job.NewManager()), "", "/jobs", ns.Replace); err != nil {
 		t.Fatalf("bootstrapping remote /jobs: %v", err)
+	}
+	if peer != nil {
+		peer(remoteNamespace)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
@@ -510,5 +524,134 @@ func TestFullscreenProgramAllowedWithAmpPty(t *testing.T) {
 	v := runEnv(t, `@testhost { %sh "-c" "true" &pty } | wait`, env)
 	if _, ok := v.(*value.Record); !ok {
 		t.Fatalf("&pty on a fullscreen program = %#v, want a job record", v)
+	}
+}
+
+// attach takes a job's directory too, so a remote session can be picked
+// up again without the record that started it (a restarted 9sh, another
+// pane).
+func TestAttachByJobDirectoryPath(t *testing.T) {
+	env := setupAtHostTestPeer(t)
+	env.SetPassthroughBlocked("inside the test TUI")
+	got := make(chan AttachStream, 1)
+	var mu sync.Mutex
+	var screen strings.Builder
+	streamDone := make(chan struct{})
+	env.SetAttachHandler(func(stream AttachStream, onDone func(error)) {
+		got <- stream
+		go func() {
+			buf := make([]byte, 4096)
+			for {
+				n, err := stream.Read(buf)
+				mu.Lock()
+				screen.Write(buf[:n])
+				mu.Unlock()
+				if err != nil {
+					break
+				}
+			}
+			close(streamDone)
+			onDone(nil)
+		}()
+	})
+
+	j := runEnv(t, `j := @testhost { %sh "-c" "read x; echo got-$x; sleep 30" &pty }
+j.status.id`, env)
+	id, ok := j.(value.Int)
+	if !ok {
+		t.Fatalf("job id = %#v", j)
+	}
+	t.Cleanup(func() { runEnv(t, `j.ctl = "kill"`, env) })
+
+	if v := runEnv(t, fmt.Sprintf(`attach(/n/testhost/jobs/%d)`, id), env); v.Kind() == "error" {
+		t.Fatalf("attach by path: %v", v)
+	}
+	var s AttachStream
+	select {
+	case s = <-got:
+	case <-time.After(5 * time.Second):
+		t.Fatal("attach handler was never called")
+	}
+	if _, err := s.Write([]byte("hi\r")); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	seen := func() string { mu.Lock(); defer mu.Unlock(); return screen.String() }
+	for !strings.Contains(seen(), "got-hi") {
+		if time.Now().After(deadline) {
+			t.Fatal("typing through the path-attached session never reached the job")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	s.Write([]byte("\r~.")) // detach; the job keeps running
+	select {
+	case <-streamDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Enter ~. didn't detach")
+	}
+	if st := runEnv(t, `j.status.state`, env); st != value.String("running") {
+		t.Fatalf("after detach the job is %v, want running", st)
+	}
+
+	for _, bad := range []string{`attach(/n/testhost/jobs)`, `attach(/n/testhost/jobs/999)`, `attach(42)`} {
+		runEnvErr(t, bad, env) // fails the test if bad doesn't error
+	}
+}
+
+// ps(/n/host/jobs) lists the host's jobs, the ones a %cmd & there makes.
+func TestPsOfAHostsJobRoot(t *testing.T) {
+	env := setupAtHostTestPeer(t)
+	runEnv(t, `@testhost { %true }`, env)
+	if n := runEnv(t, `ps(/n/testhost/jobs) | count`, env); n != value.Int(1) {
+		t.Fatalf("ps(/n/testhost/jobs) has %v rows, want 1", n)
+	}
+	if v := runEnv(t, "r := ps(/n/testhost/jobs) | first\nr.argv | to_str", env); v != value.String("[true]") {
+		t.Fatalf("its row = %v, want argv [true]", v)
+	}
+	if n := runEnv(t, `ps() | count`, env); n != value.Int(0) {
+		t.Fatalf("local ps() has %v rows, want 0", n)
+	}
+}
+
+// A job on a host runs with the host's environment and directory, not
+// this session's /env and cd().
+func TestAtHostJobUsesTheHostsEnvAndDirectory(t *testing.T) {
+	hostEnvDir := t.TempDir()
+	os.WriteFile(filepath.Join(hostEnvDir, "MARK"), []byte("host"), 0o644)
+	env := setupAtHostTestPeerWith(t, func(peer *ns.Namespace) {
+		fs, err := dirfs.New(hostEnvDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := peer.BindFS(fs, "", "/env", ns.Replace); err != nil {
+			t.Fatal(err)
+		}
+	})
+	localEnv, err := dirfs.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := env.Namespace().BindFS(localEnv, "", "/env", ns.Replace); err != nil {
+		t.Fatal(err)
+	}
+	runEnv(t, `setenv("MARK", "local")
+cd("/")`, env)
+	hostDir, _ := os.Getwd() // the peer's job manager runs in this process
+
+	check := func(src string) {
+		t.Helper()
+		out := fmt.Sprint(runEnv(t, src, env))
+		if want := "MARK=host PWD=" + hostDir; out != want {
+			t.Errorf("%s:\n got %q\nwant %q", src, out, want)
+		}
+	}
+	check(`@testhost { %sh "-c" "echo MARK=$MARK PWD=$(pwd)" } | to_str | trim`)
+	check(`j := @testhost { %sh "-c" "echo MARK=$MARK PWD=$(pwd)" & }
+j | wait
+j.stdout | to_str | trim`)
+
+	// A local job still gets this session's.
+	if out := fmt.Sprint(runEnv(t, `%sh "-c" "echo MARK=$MARK PWD=$(pwd)" | to_str | trim`, env)); out != "MARK=local PWD=/" {
+		t.Errorf("local job: got %q, want MARK=local PWD=/", out)
 	}
 }

@@ -57,6 +57,8 @@ var keybindingHelp = []string{
 	"                         copied text is never split); if Alt+Z",
 	"                         doesn't reach 9sh, use wrap(false)/wrap(true)",
 	"paste (Ctrl+Shift+V)     inserts at the cursor (not in this screen)",
+	"Enter, then ~.           while in attach(job): detach, leaving the job",
+	"                         running (~~ types a literal ~)",
 	"? (at an empty prompt)  toggle this help screen",
 	"Ctrl+D (at an empty prompt)  quit 9sh -- or type exit() / quit()",
 	"",
@@ -202,6 +204,9 @@ func buildHelpText() (lines []string, sectionStart [4]int) {
 		"                    3) coming from bash/zsh  4) startup sequence",
 		"PgUp/PgDown or the wheel to scroll; Esc, '?', or a click",
 		"outside this box to close.",
+		"",
+		"New to 9sh? docs/guide.md (in the 9sh repo and release archive)",
+		"walks through everything; help(\"name\") explains one builtin.",
 		"")
 
 	sectionStart[0] = len(lines)

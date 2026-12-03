@@ -94,3 +94,14 @@ func TestDocsEveryEntryHasNonEmptyFields(t *testing.T) {
 		seen[d.Name] = true
 	}
 }
+
+// Every name a session defines has a reference entry, so help(name),
+// the ? screen and docs/reference.md never miss a builtin.
+func TestEveryBuiltinIsDocumented(t *testing.T) {
+	env, _ := jobsEnvWithManager(t)
+	for _, name := range env.Names() {
+		if _, ok := docByName(name); !ok {
+			t.Errorf("builtin %q has no entry in builtinDocs (docs.go)", name)
+		}
+	}
+}

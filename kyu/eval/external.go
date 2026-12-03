@@ -73,6 +73,9 @@ func runExternal(x *ast.ExternalCall, in value.Value, env *Env) (value.Value, er
 		return *bad, nil
 	}
 	if isFullscreenProgram(env, name) {
+		if _, remote := isProxyJobRoot(env.JobRoot()); remote {
+			return runExternalFullscreenRemote(env, name, x.Args)
+		}
 		return runExternalFullscreen(env, name, x.Args, isNativeProgram(env, name))
 	}
 	native := isNativeProgram(env, name)

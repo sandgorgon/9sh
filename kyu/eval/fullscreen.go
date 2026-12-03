@@ -254,6 +254,73 @@ func runExternalFullscreen(env *Env, name string, argExprs []ast.Expr, native bo
 	return value.Null{}, nil
 }
 
+// runExternalFullscreenRemote runs a fullscreen program inside
+// @host{} on that host, not here: a &pty job on the peer's own /jobs,
+// shown on this terminal the way attach() shows one (runAttached), but
+// with no detach sequence, so the program gets every key, exactly like
+// a local fullscreen %cmd, and control comes back when it exits. Its
+// exit code becomes the last exit code, as for a local one.
+//
+// Arguments are passed as plain text and name the remote host's own
+// files: `@host { %vim /etc/hosts }` edits the host's /etc/hosts
+// directly. There's no checkout/write-back as for a local fullscreen
+// program given a namespace path (runExternalFullscreen) — the program
+// already runs where the files are.
+//
+// For a session that outlives the screen (detach, attach again later),
+// use `j := @host { %prog &pty }` and attach(j) instead.
+func runExternalFullscreenRemote(env *Env, name string, argExprs []ast.Expr) (value.Value, error) {
+	if env.Namespace() == nil {
+		return nil, fmt.Errorf("%%%s: no namespace attached to this environment", name)
+	}
+	if err := canAttach(env); err != nil {
+		return value.ErrorVal{Msg: fmt.Sprintf("%%%s: %v", name, err)}, nil
+	}
+	argv := make([]string, len(argExprs)+1)
+	argv[0] = name
+	for i, a := range argExprs {
+		v, err := evalExpr(a, env)
+		if err != nil {
+			return nil, err
+		}
+		s, err := argString(v)
+		if err != nil {
+			return nil, fmt.Errorf("%%%s: argument %d: %w", name, i, err)
+		}
+		argv[i+1] = s
+	}
+	rec, err := startSubprocessJob(env, "%"+name, argv, true)
+	if err != nil {
+		return nil, err
+	}
+	files, err := jobPtyFilesFor(rec, false)
+	if err != nil {
+		return nil, fmt.Errorf("%%%s: %w", name, err)
+	}
+	onDone := func() { env.SetLastExitCode(jobExitCode(rec)) }
+	if err := runAttached(env, files, false, onDone); err != nil {
+		return value.ErrorVal{Msg: fmt.Sprintf("%%%s: %v", name, err)}, nil
+	}
+	return value.Null{}, nil
+}
+
+// jobExitCode reads a job record's exit code from its live status, or
+// -1 when there is none (still running, killed by a signal, unreadable),
+// matching exitCodeFromWaitErr's "no real exit code" value.
+func jobExitCode(rec *value.Record) *int {
+	code := -1
+	if st, ok := rec.Get("status"); ok {
+		if r, ok := st.(*value.Record); ok {
+			if v, ok := r.Get("exit_code"); ok {
+				if n, ok := v.(value.Int); ok {
+					code = int(n)
+				}
+			}
+		}
+	}
+	return &code
+}
+
 // exitCodeFromWaitErr extracts a *exec.Cmd.Wait() error into the same
 // shape cmd.ProcessState.ExitCode() would give the direct-inheritance
 // path just above -- 0 on a clean exit (waitErr == nil), the real exit

@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sandgorgon/9p/server"
 	"github.com/sandgorgon/9sh/job"
 )
 
@@ -38,100 +39,189 @@ func (b *syncBuffer) String() string {
 	return b.buf.String()
 }
 
-// --- forwardChunk: pure unit tests, no pty involved ---
+// --- fakes: server.File stand-ins for a job's stdin and stdout ---
 
-func TestForwardChunkPlainBytes(t *testing.T) {
-	var buf bytes.Buffer
-	if detached := forwardChunk(&buf, []byte("hello")); detached {
-		t.Fatal("want not detached")
+// recordFile records everything written to it (a job's stdin).
+type recordFile struct {
+	server.File
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (f *recordFile) Write(ctx context.Context, off int64, p []byte) (int, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.buf.Write(p)
+}
+
+func (f *recordFile) String() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.buf.String()
+}
+
+// scriptedOut serves data (a job's stdout), then either ends (io.EOF,
+// the program exited) or, with block, waits like a live job until ctx
+// is cancelled.
+type scriptedOut struct {
+	server.File
+	data  []byte
+	block bool
+}
+
+func (f *scriptedOut) Read(ctx context.Context, off int64, p []byte) (int, error) {
+	if off < int64(len(f.data)) {
+		return copy(p, f.data[off:]), nil
 	}
-	if buf.String() != "hello" {
-		t.Fatalf("wrote %q, want %q", buf.String(), "hello")
+	if f.block {
+		<-ctx.Done()
+		return 0, ctx.Err()
+	}
+	return 0, io.EOF
+}
+
+func fakePtyFiles(out *scriptedOut, escapes bool) (*jobPtyFiles, *recordFile) {
+	in := &recordFile{}
+	return newJobPtyFiles(context.Background(), in, out, nil, escapes), in
+}
+
+// --- the "~." detach sequence ---
+
+func TestAttachEscapeSequence(t *testing.T) {
+	cases := []struct {
+		name     string
+		writes   []string
+		escapes  bool
+		want     string
+		detached bool
+	}{
+		{"plain text passes", []string{"hello\r"}, true, "hello\r", false},
+		{"~. at session start detaches", []string{"~."}, true, "", true},
+		{"~. mid-line is text", []string{"ab~."}, true, "ab~.", false},
+		{"~. after Enter detaches", []string{"ab\r~."}, true, "ab\r", true},
+		{"~. after newline detaches", []string{"ab\n~.zz"}, true, "ab\n", true},
+		{"split across writes", []string{"\r", "~", "."}, true, "\r", true},
+		{"~~ sends one ~", []string{"~~x"}, true, "~x", false},
+		{"~~. is ~ then text", []string{"~~."}, true, "~.", false},
+		{"~ then other key sends both", []string{"~x"}, true, "~x", false},
+		{"held ~ released by next write", []string{"\r~", "q"}, true, "\r~q", false},
+		{"escapes off passes everything", []string{"~.", "\r~."}, false, "~.\r~.", false},
+		{"Ctrl-] is an ordinary key now", []string{"\x1d"}, true, "\x1d", false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			files, in := fakePtyFiles(&scriptedOut{block: true}, c.escapes)
+			for _, w := range c.writes {
+				if _, err := files.Write([]byte(w)); err != nil {
+					t.Fatalf("Write(%q): %v", w, err)
+				}
+				if files.Detached() {
+					break
+				}
+			}
+			if got := in.String(); got != c.want {
+				t.Errorf("job received %q, want %q", got, c.want)
+			}
+			if files.Detached() != c.detached {
+				t.Errorf("detached = %v, want %v", files.Detached(), c.detached)
+			}
+		})
 	}
 }
 
-func TestForwardChunkLoneDetachByteDetaches(t *testing.T) {
-	var buf bytes.Buffer
-	if detached := forwardChunk(&buf, []byte{'h', 'i', detachByte, 'x'}); !detached {
-		t.Fatal("want detached")
+func TestAttachDetachEndsReadAndLaterWrites(t *testing.T) {
+	files, _ := fakePtyFiles(&scriptedOut{block: true}, true)
+	readErr := make(chan error, 1)
+	go func() {
+		_, err := files.Read(make([]byte, 16))
+		readErr <- err
+	}()
+	time.Sleep(20 * time.Millisecond) // let the Read block on the live job
+	if _, err := files.Write([]byte("~.")); err != nil {
+		t.Fatalf("Write: %v", err)
 	}
-	if buf.String() != "hi" {
-		t.Fatalf("wrote %q, want %q (nothing after the detach byte, and not the detach byte itself)", buf.String(), "hi")
-	}
-}
-
-func TestForwardChunkDoubledDetachByteIsLiteral(t *testing.T) {
-	var buf bytes.Buffer
-	// "a" + detach + detach + "b" + detach -> "a" + one literal detach
-	// byte + "b" written through, then detaches on the trailing lone one.
-	chunk := []byte{'a', detachByte, detachByte, 'b', detachByte}
-	if detached := forwardChunk(&buf, chunk); !detached {
-		t.Fatal("want detached")
-	}
-	want := []byte{'a', detachByte, 'b'}
-	if !bytes.Equal(buf.Bytes(), want) {
-		t.Fatalf("wrote %v, want %v", buf.Bytes(), want)
-	}
-}
-
-type errWriter struct{}
-
-func (errWriter) Write(p []byte) (int, error) { return 0, errors.New("write failed") }
-
-func TestForwardChunkWriteFailureDetaches(t *testing.T) {
-	if detached := forwardChunk(errWriter{}, []byte("hello")); !detached {
-		t.Fatal("want detached on a write failure -- nothing left to attach to")
-	}
-}
-
-// --- attachCopyLoop: pure unit test against in-memory pipes ---
-
-// fakeJob is a minimal io.ReadWriter standing in for a job's pty in
-// attachCopyLoop tests that don't need a real pty (jobPtyFilesEndToEnd
-// below covers that separately, against a real &pty job).
-type fakeJob struct {
-	out *bytes.Buffer // what was written to the "job" (i.e. sent as input)
-	in  io.Reader     // what the "job" sends back (i.e. its output)
-}
-
-func (f *fakeJob) Read(p []byte) (int, error)  { return f.in.Read(p) }
-func (f *fakeJob) Write(p []byte) (int, error) { return f.out.Write(p) }
-
-func TestAttachCopyLoopForwardsBothWaysAndDetaches(t *testing.T) {
-	localIn, localInW := io.Pipe()
-	var localOut syncBuffer
-	fj := &fakeJob{out: &bytes.Buffer{}, in: strings.NewReader("job says hi")}
-
-	done := make(chan error, 1)
-	go func() { done <- attachCopyLoop(localIn, &localOut, fj) }()
-
-	if _, err := localInW.Write([]byte("hello")); err != nil {
-		t.Fatalf("write local input: %v", err)
-	}
-	if _, err := localInW.Write([]byte{detachByte}); err != nil {
-		t.Fatalf("write detach byte: %v", err)
-	}
-
 	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatalf("attachCopyLoop returned %v, want nil", err)
+	case err := <-readErr:
+		if err != io.EOF {
+			t.Fatalf("blocked Read after detach returned %v, want io.EOF", err)
 		}
 	case <-time.After(5 * time.Second):
-		t.Fatal("attachCopyLoop didn't return after detach byte")
+		t.Fatal("detach didn't unblock a pending Read")
 	}
+	if _, err := files.Write([]byte("x")); err != errDetached {
+		t.Fatalf("Write after detach = %v, want errDetached", err)
+	}
+}
 
-	if fj.out.String() != "hello" {
-		t.Fatalf("job received %q, want %q", fj.out.String(), "hello")
+// --- attachCopyLoop ---
+
+// pipeSource feeds attachCopyLoop from a channel of chunks, and, like
+// the real pollingStdin, gives up with io.EOF once done is closed.
+func pipeSource(chunks <-chan string) stdinSource {
+	return func(p []byte, done <-chan struct{}) (int, error) {
+		select {
+		case c, ok := <-chunks:
+			if !ok {
+				return 0, io.EOF
+			}
+			return copy(p, c), nil
+		case <-done:
+			return 0, io.EOF
+		}
 	}
-	// The job -> out copy runs on its own goroutine (see attachCopyLoop's
-	// doc comment); give it a moment to actually deliver before checking.
-	deadline := time.Now().Add(2 * time.Second)
-	for localOut.String() != "job says hi" && time.Now().Before(deadline) {
-		time.Sleep(10 * time.Millisecond)
+}
+
+func runCopyLoop(t *testing.T, in stdinSource, out io.Writer, files *jobPtyFiles) {
+	t.Helper()
+	done := make(chan struct{})
+	go func() {
+		attachCopyLoop(in, out, files)
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("attachCopyLoop didn't return")
 	}
+}
+
+func TestAttachCopyLoopForwardsBothWaysAndDetaches(t *testing.T) {
+	files, in := fakePtyFiles(&scriptedOut{data: []byte("job says hi"), block: true}, true)
+	var localOut syncBuffer
+	chunks := make(chan string)
+	go func() {
+		chunks <- "hello"
+		// Detach only once the job's output has reached the screen.
+		deadline := time.Now().Add(2 * time.Second)
+		for localOut.String() != "job says hi" && time.Now().Before(deadline) {
+			time.Sleep(10 * time.Millisecond)
+		}
+		chunks <- "\r~."
+	}()
+	runCopyLoop(t, pipeSource(chunks), &localOut, files)
+
 	if got := localOut.String(); got != "job says hi" {
 		t.Fatalf("local output = %q, want %q", got, "job says hi")
+	}
+	if got := in.String(); got != "hello\r" {
+		t.Fatalf("job received %q, want %q", got, "hello\r")
+	}
+	if !files.Detached() {
+		t.Fatal("loop returned without detaching")
+	}
+}
+
+// The program exiting ends the session by itself: no extra keystroke
+// needed (the old loop waited for one).
+func TestAttachCopyLoopEndsWhenJobExits(t *testing.T) {
+	files, _ := fakePtyFiles(&scriptedOut{data: []byte("bye")}, false)
+	var localOut syncBuffer
+	runCopyLoop(t, pipeSource(make(chan string)), &localOut, files)
+	if got := localOut.String(); got != "bye" {
+		t.Fatalf("local output = %q, want %q", got, "bye")
+	}
+	if files.Detached() {
+		t.Fatal("a job that exited isn't a detach")
 	}
 }
 
@@ -184,7 +274,7 @@ func attachTestJob(t *testing.T, argv []string) *jobPtyFiles {
 	if err != nil {
 		t.Fatalf("walk ctl: %v", err)
 	}
-	return &jobPtyFiles{ctx: ctx, stdin: stdin, stdout: stdout, ctl: ctl}
+	return newJobPtyFiles(ctx, stdin, stdout, ctl, true)
 }
 
 // TestJobPtyFilesEndToEnd is attach's own version of job.TestPtyJobResize

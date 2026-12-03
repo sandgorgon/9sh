@@ -40,9 +40,9 @@ format(
 # terminal (or, inside the TUI, the whole screen with a real
 # terminal-emulator widget) and streams bytes directly to/from the
 # job's pty -- Ctrl-D/Ctrl-C/Ctrl-Z behave like a real terminal, window
-# size follows yours, and Ctrl-] detaches back to the prompt without
-# touching the job (typed twice, sends a literal Ctrl-] through
-# instead). It blocks until you detach or the job exits, which is
+# size follows yours, and Enter then ~. (ssh's escape) detaches back to
+# the prompt without touching the job (~~ sends a literal ~). attach(j)
+# again picks it back up. It blocks until you detach or the job exits, which is
 # exactly why this script -- meant to run to completion on its own and
 # print one final summary, like every other example here -- doesn't
 # call it.
@@ -53,4 +53,11 @@ format(
 #   attach(j)
 #
 # You'll land in a real interactive shell running inside that job's
-# pty. Ctrl-] gets you back.
+# pty. Enter then ~. gets you back.
+#
+# On a bound host, the same works remotely, no ssh involved:
+#
+#   j := @myhost { %bash &pty }
+#   attach(j)
+#
+# and a fullscreen program there just runs: @myhost { %htop }.

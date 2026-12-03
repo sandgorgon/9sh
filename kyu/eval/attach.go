@@ -1,30 +1,32 @@
 package eval
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"os"
+	"sync"
+	"sync/atomic"
+	"time"
 
 	"github.com/sandgorgon/9p/server"
 	"github.com/sandgorgon/9sh/kyu/value"
 	"github.com/sandgorgon/tui/term"
 )
 
-// detachByte is attach()'s "give me back my prompt" key: Ctrl-]
-// (0x1d), telnet's own long-standing convention for the same purpose —
-// deliberately different from 9mux's Ctrl+\ pane-nav key (a different
-// process, so no real collision, but the same key meaning two
-// different things across this project's own tools would be its own
-// kind of confusing) and from every control character a real pty's
-// line discipline needs to keep interpreting unchanged (Ctrl-C,
-// Ctrl-D, Ctrl-Z all still have to reach the child for attach() to
-// behave like a real terminal). Typed twice in a row, it reaches the
-// child as a literal 0x1d instead of detaching — the same escape
-// telnet itself uses.
-const detachByte = 0x1d
+// attach()'s detach key is ssh's escape sequence: Enter, then '~', then
+// '.' ("~." at the start of a line). A '~' at the start of a line is held
+// back until the next key decides: '.' detaches, a second '~' sends one
+// literal '~', anything else sends the held '~' followed by that key.
+// The start of the session counts as the start of a line.
+//
+// It replaced Ctrl-] (telnet's key), which collides with vim's
+// jump-to-tag and so cost a remote vim a common key. "~." consumes no
+// control key at all, and ssh users already know it.
+const detachHelp = "Enter ~. to detach"
+
+var errDetached = errors.New("attach: detached")
 
 // jobPtyFiles is attach's view of a &pty job: the same server.File
 // handles the job record's own "stdin"/"stdout"/"ctl" fields already
@@ -35,18 +37,66 @@ const detachByte = 0x1d
 // the @host{} block that built the job has since ended (see
 // evalBackgroundSubprocess's own note on the same "the record, not the
 // environment, is the source of truth" reasoning).
+//
+// It owns a context of its own (derived from the record's), so detaching
+// can cancel a Read blocked on the job's output without touching the
+// record: Read then reports io.EOF, which ends both the plain-terminal
+// copy loop and, in the TUI, widget.Terminal's read loop (its OnExit
+// brings the prompt back). Close likewise only cancels that context and
+// never clunks the record's files, so the same record can be attached
+// again later.
+//
+// escapes turns the "~." detach sequence on (attach()) or off (a
+// foreground fullscreen program run on a remote host — see
+// runExternalFullscreenRemote — which, like a local %vim, gets every key
+// and ends only when the program does).
 type jobPtyFiles struct {
 	ctx       context.Context
+	cancel    context.CancelFunc
 	stdin     server.File
 	stdout    server.File
 	stdoutOff int64
 	ctl       server.File
+
+	escapes bool
+
+	mu          sync.Mutex // guards the escape state below and orders Writes
+	atLineStart bool
+	sawTilde    bool
+	detached    atomic.Bool
+
+	// Output is read on a goroutine of its own (readOnce starts it) and
+	// handed to Read through chunks, so Read can stop waiting the moment
+	// done closes. Cancelling ctx alone isn't enough: a read of a remote
+	// job's stdout is a 9P request that stays blocked until the job
+	// prints again, cancelled or not.
+	readOnce  sync.Once
+	chunks    chan outChunk
+	pending   []byte
+	done      chan struct{}
+	closeOnce sync.Once
+}
+
+type outChunk struct {
+	b   []byte
+	err error
+}
+
+// newJobPtyFiles wraps a job's raw files; ctx is the record's own.
+func newJobPtyFiles(ctx context.Context, stdin, stdout, ctl server.File, escapes bool) *jobPtyFiles {
+	ctx, cancel := context.WithCancel(ctx)
+	return &jobPtyFiles{
+		ctx: ctx, cancel: cancel,
+		stdin: stdin, stdout: stdout, ctl: ctl,
+		escapes: escapes, atLineStart: true,
+		chunks: make(chan outChunk), done: make(chan struct{}),
+	}
 }
 
 // jobPtyFilesFor extracts a &pty job's raw files from rec, or a clear
 // error if rec isn't a pty job record at all (not a job, or a job
 // without a pty — see job.SetPty/the kyu &pty syntax).
-func jobPtyFilesFor(rec *value.Record) (*jobPtyFiles, error) {
+func jobPtyFilesFor(rec *value.Record, escapes bool) (*jobPtyFiles, error) {
 	statusV, ok := rec.Get("status")
 	if !ok {
 		return nil, errors.New("attach: expected a job record (no status field)")
@@ -71,7 +121,7 @@ func jobPtyFilesFor(rec *value.Record) (*jobPtyFiles, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &jobPtyFiles{ctx: stdinF.ctx, stdin: stdinF.file, stdout: stdoutF.file, ctl: ctlF.file}, nil
+	return newJobPtyFiles(stdinF.ctx, stdinF.file, stdoutF.file, ctlF.file, escapes), nil
 }
 
 // rawBackedField is the common shape bytesField and textField (both in
@@ -100,20 +150,128 @@ func jobFileBacking(rec *value.Record, name string) (rawBackedField, error) {
 // Read implements io.Reader against the job's live stdout stream —
 // blocking for more output exactly like growBuf.Read already does for
 // every other reader of a job's stdout (see job/growbuf.go), which is
-// what makes this behave like a real pty's own blocking read.
+// what makes this behave like a real pty's own blocking read. After a
+// detach it reports io.EOF: the stream has ended for this viewer, even
+// though the job itself goes on.
 func (f *jobPtyFiles) Read(p []byte) (int, error) {
-	n, err := f.stdout.Read(f.ctx, f.stdoutOff, p)
-	f.stdoutOff += int64(n)
-	return n, err
+	if len(f.pending) > 0 {
+		n := copy(p, f.pending)
+		f.pending = f.pending[n:]
+		return n, nil
+	}
+	f.readOnce.Do(func() { go f.readOutput() })
+	select {
+	case c := <-f.chunks:
+		if c.err != nil {
+			if f.detached.Load() {
+				return 0, io.EOF
+			}
+			return 0, c.err
+		}
+		n := copy(p, c.b)
+		f.pending = c.b[n:]
+		return n, nil
+	case <-f.done:
+		return 0, io.EOF
+	}
+}
+
+// readOutput feeds the job's stdout to Read through chunks until it ends
+// or this view is done. After a detach it may stay blocked in a remote
+// read until the job's next output; it then sees done and exits.
+func (f *jobPtyFiles) readOutput() {
+	buf := make([]byte, 4096)
+	for {
+		n, err := f.stdout.Read(f.ctx, f.stdoutOff, buf)
+		f.stdoutOff += int64(n)
+		if n > 0 {
+			select {
+			case f.chunks <- outChunk{b: append([]byte(nil), buf[:n]...)}:
+			case <-f.done:
+				return
+			}
+		}
+		if err != nil {
+			select {
+			case f.chunks <- outChunk{err: err}:
+			case <-f.done:
+			}
+			return
+		}
+	}
 }
 
 // Write sends p to the job's stdin — reaching a real pty job's line
 // discipline directly (Ctrl-D becomes EOF, Ctrl-C/Ctrl-Z become real
-// signals), exactly like typing at a real terminal. offset is always 0:
-// job/fs.go's stdinFile.Write ignores it (see job.Job.writeStdin).
+// signals), exactly like typing at a real terminal — after taking out
+// the "~." detach sequence when escapes is on (see detachHelp). offset
+// is always 0: job/fs.go's stdinFile.Write ignores it (see
+// job.Job.writeStdin). Serialized by mu: inside the TUI, keystrokes and
+// widget.Terminal's own replies to terminal queries arrive from
+// different goroutines.
 func (f *jobPtyFiles) Write(p []byte) (int, error) {
-	return f.stdin.Write(f.ctx, 0, p)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.detached.Load() {
+		return 0, errDetached
+	}
+	if !f.escapes {
+		return f.stdin.Write(f.ctx, 0, p)
+	}
+	out := make([]byte, 0, len(p)+1)
+	for _, b := range p {
+		if f.sawTilde {
+			f.sawTilde = false
+			switch b {
+			case '.':
+				if len(out) > 0 {
+					if _, err := f.stdin.Write(f.ctx, 0, out); err != nil {
+						return 0, err
+					}
+				}
+				f.detach()
+				return len(p), nil
+			case '~':
+				out = append(out, '~')
+				f.atLineStart = false
+				continue
+			default:
+				out = append(out, '~')
+			}
+		} else if f.atLineStart && b == '~' {
+			f.sawTilde = true
+			continue
+		}
+		out = append(out, b)
+		f.atLineStart = b == '\r' || b == '\n'
+	}
+	if len(out) > 0 {
+		if _, err := f.stdin.Write(f.ctx, 0, out); err != nil {
+			return 0, err
+		}
+	}
+	return len(p), nil
 }
+
+// detach ends this attachment: Detached reports true, and cancelling
+// ctx unblocks a Read waiting on the job's output (which then reports
+// io.EOF). The job itself is untouched.
+func (f *jobPtyFiles) detach() {
+	f.detached.Store(true)
+	f.finish()
+}
+
+// finish ends this view: Read returns io.EOF from now on, and the
+// output reader is told to stop.
+func (f *jobPtyFiles) finish() {
+	f.closeOnce.Do(func() {
+		close(f.done)
+		f.cancel()
+	})
+}
+
+// Detached reports whether the user typed the detach sequence.
+func (f *jobPtyFiles) Detached() bool { return f.detached.Load() }
 
 // Resize writes `resize ROWS COLS` to the job's ctl file — see
 // job.Job.resize's own doc comment for why that order matches stty
@@ -123,147 +281,105 @@ func (f *jobPtyFiles) Resize(rows, cols int) error {
 	return err
 }
 
-// Close clunks all three of the job's own files. It does not touch the
-// job itself (no kill, no signal) — exactly like detaching, this only
-// ever releases attach's own view of it. Every error is attempted and
-// the first one returned, so one failed clunk doesn't leak the other
-// two.
+// Close ends this view of the job without touching the job or the job
+// record's files (they belong to the record, which can be attached
+// again): it only cancels the context, unblocking any pending Read.
 func (f *jobPtyFiles) Close() error {
-	var firstErr error
-	for _, file := range []server.File{f.stdin, f.stdout, f.ctl} {
-		if err := file.Close(); err != nil && firstErr == nil {
-			firstErr = err
-		}
-	}
-	return firstErr
+	f.finish()
+	return nil
 }
 
 var _ AttachStream = (*jobPtyFiles)(nil)
 
-// attachCopyLoop shuttles bytes between the attaching terminal (in/out
-// — already in whatever mode the caller wants; biAttach's real caller
-// puts them in raw mode first) and a job's pty (job) until in reaches
-// EOF/errors, the user sends detachByte, or writing to job fails (the
-// job is gone). Returns nil in every case except a real, unexpected
-// read error on in.
-//
-// The two directions run without any tighter synchronization than
-// "both eventually stop": job -> out is a fire-and-forget io.Copy on
-// its own goroutine, and in -> job is this call's own loop, which is
-// what decides when to return. There is no portable, race-free way to
-// cancel a blocked read on a real terminal's stdin from another
-// goroutine (closing the fd out from under a concurrent Read is
-// undefined enough behavior across platforms not to rely on), so this
-// never tries to. Consequences, both accepted and worth knowing before
-// calling this: (1) job -> out simply stops delivering once the job's
-// own pty closes — nothing depends on that goroutine finishing, so it
-// isn't waited on, and a slow/never-draining case just leaks a goroutine
-// no worse than an ordinary unclosed io.Copy would; (2) if the job
-// exits while the user is mid-session and not actively typing, nothing
-// forces control back to the prompt automatically — the user notices
-// (no more output) and either presses detach or types anything, which
-// then bounces them back via the resulting Write failure below. Both
-// are the direct cost of there being no cancellable stdin read to build
-// on, not an oversight.
-func attachCopyLoop(in io.Reader, out io.Writer, job interface {
+// stdinSource reads local input for attachCopyLoop. done is closed once
+// the job's output has ended; a source that can stop waiting then (see
+// pollingStdin) returns io.EOF, so the loop ends on its own when the
+// program exits instead of waiting for one more keystroke.
+type stdinSource func(p []byte, done <-chan struct{}) (int, error)
+
+// pollingStdin is the real terminal's stdinSource: it waits for input
+// in short slices (waitReadable, per OS) so it can notice done between
+// them. A plain blocking read can't be cancelled portably once started.
+func pollingStdin(p []byte, done <-chan struct{}) (int, error) {
+	fd := int(os.Stdin.Fd())
+	for {
+		select {
+		case <-done:
+			return 0, io.EOF
+		default:
+		}
+		ready, err := waitReadable(fd, 100*time.Millisecond)
+		if err != nil {
+			return 0, err
+		}
+		if !ready {
+			continue
+		}
+		// Check again before taking the key: if the program ended while
+		// we waited, the key belongs to the prompt that comes back, not
+		// to the program that's gone (it would be swallowed).
+		select {
+		case <-done:
+			return 0, io.EOF
+		default:
+		}
+		return os.Stdin.Read(p)
+	}
+}
+
+// attachCopyLoop shuttles bytes between the attaching terminal (read via
+// in, written to out — already in whatever mode the caller wants; the
+// real caller puts the terminal in raw mode first) and a job's pty
+// until the user detaches, the job's output ends (the program exited),
+// local input ends, or writing to the job fails.
+func attachCopyLoop(in stdinSource, out io.Writer, job interface {
 	io.Reader
 	io.Writer
-}) error {
-	go func() { _, _ = io.Copy(out, job) }()
+	Detached() bool
+}) {
+	outDone := make(chan struct{})
+	go func() {
+		_, _ = io.Copy(out, job)
+		close(outDone)
+	}()
 
 	buf := make([]byte, 4096)
 	for {
-		n, err := in.Read(buf)
+		n, err := in(buf, outDone)
 		if n > 0 {
-			if detached := forwardChunk(job, buf[:n]); detached {
-				return nil
+			if _, werr := job.Write(buf[:n]); werr != nil || job.Detached() {
+				return
 			}
 		}
 		if err != nil {
-			return nil // local input closed/errored — nothing more to forward
+			return
 		}
 	}
 }
 
-// forwardChunk writes chunk to job, splitting on any detachByte it
-// contains: a lone detachByte ends the session (returns true, without
-// writing it through); a doubled one (telnet's own escape convention)
-// writes a single literal detachByte through and keeps going. Also
-// returns true — attachCopyLoop treats the two identically, ending the
-// session either way — on a job.Write failure (the job is gone, so
-// there's nothing left to distinguish "detached" from "nothing left to
-// attach to" by the time control gets back to the caller).
-func forwardChunk(job io.Writer, chunk []byte) (detached bool) {
-	for len(chunk) > 0 {
-		idx := bytes.IndexByte(chunk, detachByte)
-		if idx < 0 {
-			if _, err := job.Write(chunk); err != nil {
-				return true
-			}
-			return false
-		}
-		if idx > 0 {
-			if _, err := job.Write(chunk[:idx]); err != nil {
-				return true
-			}
-		}
-		rest := chunk[idx+1:]
-		if len(rest) > 0 && rest[0] == detachByte {
-			if _, err := job.Write([]byte{detachByte}); err != nil {
-				return true
-			}
-			chunk = rest[1:]
-			continue
-		}
-		return true
+// runAttached shows files' job on the terminal until it ends or the user
+// detaches, then calls onDone exactly once. Inside the interactive TUI
+// (env.PassthroughBlocked() non-empty — direct stdio inheritance isn't
+// safe there, see its own doc comment) it hands files to the
+// AttachHandlerFunc package replui registered (a real terminal-emulator
+// widget, via tui's pty.Stream seam) and returns at once; onDone runs
+// later, when the takeover ends. Otherwise it drives raw-mode
+// passthrough on the real terminal itself and returns when done.
+// banner prints the attach/detach notes around a plain-terminal session
+// (attach() wants them; a foreground program, like a local one, doesn't).
+func runAttached(env *Env, files *jobPtyFiles, banner bool, onDone func()) error {
+	if err := canAttach(env); err != nil {
+		return err
 	}
-	return false
-}
-
-// biAttach implements attach(job): takes over the local terminal and
-// streams raw bytes directly to/from a &pty job's own pty — the
-// "no ssh needed" client for pty jobs (see job.Job.SetPty's own doc
-// comment), local or, via @host{}, remote, since jobPtyFilesFor's
-// files are already correctly rooted at whichever host built the job
-// record regardless of where attach() itself is called from.
-//
-// Inside the interactive TUI (env.PassthroughBlocked() non-empty —
-// direct stdio inheritance isn't safe there, see its own doc comment),
-// this hands off to whatever AttachHandlerFunc package replui has
-// registered (a real terminal-emulator widget, via tui's pty.Stream
-// seam) instead of driving os.Stdin/os.Stdout raw-mode passthrough
-// itself, the same "checkout-and-handoff instead of blocking
-// synchronously" shape runExternalFullscreen already uses for a
-// fullscreen %cmd. No handler registered (a plain build without
-// replui's TUI, or a bug in the registration) is a clear error, not a
-// silent no-op or a corrupted terminal.
-func biAttach(env *Env, args []value.Value) (value.Value, error) {
-	if len(args) != 1 {
-		return nil, fmt.Errorf("attach: expected 1 argument (a job), got %d", len(args))
+	if env.PassthroughBlocked() != "" {
+		env.AttachHandler()(files, func(error) { onDone() })
+		return nil
 	}
-	rec, ok := args[0].(*value.Record)
-	if !ok {
-		return nil, fmt.Errorf("attach: expected a job record, got %s", args[0].Kind())
-	}
-	files, err := jobPtyFilesFor(rec)
-	if err != nil {
-		return nil, err
-	}
-	if reason := env.PassthroughBlocked(); reason != "" {
-		handler := env.AttachHandler()
-		if handler == nil {
-			return nil, fmt.Errorf("attach: %s", reason)
-		}
-		handler(files, func(err error) {})
-		return value.Null{}, nil
-	}
-	if !term.IsTerminal(os.Stdin) {
-		return nil, errors.New("attach: stdin isn't a terminal")
-	}
+	defer onDone()
 
 	saved, err := term.MakeRaw(os.Stdin)
 	if err != nil {
-		return nil, fmt.Errorf("attach: %w", err)
+		return err
 	}
 	defer term.Restore(os.Stdin, saved)
 
@@ -287,8 +403,62 @@ func biAttach(env *Env, args []value.Value) (value.Value, error) {
 		}
 	}()
 
-	fmt.Fprint(os.Stdout, "\r\n[attached — Ctrl-] to detach]\r\n")
-	_ = attachCopyLoop(os.Stdin, os.Stdout, files)
-	fmt.Fprint(os.Stdout, "\r\n[detached]\r\n")
+	if banner {
+		fmt.Fprintf(os.Stdout, "\r\n[attached — %s]\r\n", detachHelp)
+	}
+	attachCopyLoop(pollingStdin, os.Stdout, files)
+	if banner {
+		if files.Detached() {
+			fmt.Fprint(os.Stdout, "\r\n[detached]\r\n")
+		} else {
+			fmt.Fprint(os.Stdout, "\r\n[job ended]\r\n")
+		}
+	}
+	return nil
+}
+
+// canAttach reports why runAttached can't show a job here, if it
+// can't: in the TUI with no attach handler registered, or outside it
+// without a real terminal. Callers that start a job just to show it
+// (runExternalFullscreenRemote) check this first, so a failure doesn't
+// leave a job running on the host with nothing attached to it.
+func canAttach(env *Env) error {
+	if reason := env.PassthroughBlocked(); reason != "" {
+		if env.AttachHandler() == nil {
+			return errors.New(reason)
+		}
+		return nil
+	}
+	if !term.IsTerminal(os.Stdin) {
+		return errors.New("stdin isn't a terminal")
+	}
+	return nil
+}
+
+// biAttach implements attach(job): takes over the local terminal and
+// streams raw bytes directly to/from a &pty job's own pty — the
+// "no ssh needed" client for pty jobs (see job.Job.SetPty's own doc
+// comment), local or, via @host{}, remote, since jobPtyFilesFor's
+// files are already correctly rooted at whichever host built the job
+// record regardless of where attach() itself is called from. The "~."
+// sequence detaches (see detachHelp); the job keeps running and the same
+// record can be attached again. Inside the TUI it takes over the whole
+// screen (see runAttached); with no handler registered there it's a
+// clear error, not a silent no-op or a corrupted terminal.
+func biAttach(env *Env, args []value.Value) (value.Value, error) {
+	if len(args) != 1 {
+		return nil, fmt.Errorf("attach: expected 1 argument (a job), got %d", len(args))
+	}
+	rec, ok := args[0].(*value.Record)
+	if !ok {
+		return nil, fmt.Errorf("attach: expected a job record, got %s", args[0].Kind())
+	}
+	files, err := jobPtyFilesFor(rec, true)
+	if err != nil {
+		return nil, err
+	}
+	if err := runAttached(env, files, true, func() {}); err != nil {
+		return nil, fmt.Errorf("attach: %w", err)
+	}
 	return value.Null{}, nil
 }

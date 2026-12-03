@@ -2,6 +2,7 @@ package eval
 
 import (
 	"context"
+	"io"
 	"os"
 	"os/exec"
 	"strconv"
@@ -426,5 +427,88 @@ func TestIsProxyJobRoot(t *testing.T) {
 		if host != tc.wantHost || ok != tc.wantOK {
 			t.Errorf("isProxyJobRoot(%v) = (%q, %v), want (%q, %v)", tc.root, host, ok, tc.wantHost, tc.wantOK)
 		}
+	}
+}
+
+// A fullscreen program inside @host{} runs on the host as a pty job and
+// is shown through the attach handler, instead of running locally.
+func TestAtHostFullscreenProgramRunsRemotelyOnAPty(t *testing.T) {
+	env := setupAtHostTestPeer(t)
+	markFullscreen(env, "sh")
+	env.SetPassthroughBlocked("inside the test TUI")
+
+	type attached struct {
+		stream AttachStream
+		onDone func(error)
+	}
+	got := make(chan attached, 1)
+	env.SetAttachHandler(func(stream AttachStream, onDone func(error)) {
+		got <- attached{stream, onDone}
+	})
+
+	// [ -t 0 ] proves a real terminal; the job sees no detach sequence
+	// handling, so a "~." typed at it must arrive as text.
+	v := runEnv(t, `@testhost { %sh "-c" "[ -t 0 ] && echo on-a-tty; read x; echo got-$x; exit 3" }`, env)
+	if _, ok := v.(value.Null); !ok {
+		t.Fatalf("result = %#v, want null (control comes back through the handler)", v)
+	}
+
+	var a attached
+	select {
+	case a = <-got:
+	case <-time.After(5 * time.Second):
+		t.Fatal("attach handler was never called")
+	}
+	if _, err := a.stream.Write([]byte("~.\r")); err != nil {
+		t.Fatalf("typing at the job: %v", err)
+	}
+	out, err := io.ReadAll(a.stream) // ends when the program exits
+	if err != nil {
+		t.Fatalf("reading the job's screen: %v", err)
+	}
+	for _, want := range []string{"on-a-tty", "got-~."} {
+		if !strings.Contains(string(out), want) {
+			t.Fatalf("screen output %q should contain %q", out, want)
+		}
+	}
+	a.onDone(nil)
+	if code := env.LastExitCode(); code == nil || *code != 3 {
+		t.Fatalf("last exit code = %v, want 3", code)
+	}
+
+	// It ran on the peer, not here: no local job was created.
+	if rows := runEnv(t, `ps() | count`, env); rows != value.Int(0) {
+		t.Fatalf("local ps() shows %v jobs, want 0", rows)
+	}
+}
+
+// Without a terminal to show it on, nothing is started on the host.
+func TestAtHostFullscreenWithoutTerminalStartsNothing(t *testing.T) {
+	env := setupAtHostTestPeer(t)
+	markFullscreen(env, "sh")
+	env.SetPassthroughBlocked("inside the test TUI") // ...but no handler registered
+	v := runEnv(t, `@testhost { %sh "-c" "exit 0" }`, env)
+	if v.Kind() != "error" {
+		t.Fatalf("result = %#v, want an ErrorVal", v)
+	}
+	if n := runEnv(t, `ls("/n/testhost/jobs/*") | count`, env); n != value.Int(1) { // just "clone"
+		t.Fatalf("the peer's /jobs has %v entries, want 1 (clone only: no job started)", n)
+	} // The check above can see a job: after starting one, it counts 2.
+	runEnv(t, `@testhost { %true }`, env)
+	if n := runEnv(t, `ls("/n/testhost/jobs/*") | count`, env); n != value.Int(2) {
+		t.Fatalf("after one real job the peer's /jobs has %v entries, want 2", n)
+	}
+}
+
+// &pty is allowed on a fullscreen program: that's the re-attachable session.
+func TestFullscreenProgramAllowedWithAmpPty(t *testing.T) {
+	env := setupAtHostTestPeer(t)
+	markFullscreen(env, "sh")
+	if err := runEnvErr(t, `@testhost { %sh "-c" "true" & }`, env); err == nil {
+		t.Fatal("plain & on a fullscreen program should still be rejected")
+	}
+	v := runEnv(t, `@testhost { %sh "-c" "true" &pty } | wait`, env)
+	if _, ok := v.(*value.Record); !ok {
+		t.Fatalf("&pty on a fullscreen program = %#v, want a job record", v)
 	}
 }

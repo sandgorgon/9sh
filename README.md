@@ -347,9 +347,21 @@ can jump to what you need instead of reading it as one wall of text:
   argument is transparently checked out to a real scratch location and
   written back on exit, instead of erroring the way an ordinary `%cmd`
   would. No job, no captured value, and it can't be backgrounded with
-  `&` (nothing to hand the real screen to if it isn't in the
-  foreground) — edit `/config/config.ky` (or extend
-  `fullscreen_programs` from `common.ky`) to add your own.
+  plain `&` (nothing to hand the real screen to if it isn't in the
+  foreground; `&pty` works, see below) — edit `/config/config.ky` (or
+  extend `fullscreen_programs` from `common.ky`) to add your own.
+- Inside `@host { ... }`, a fullscreen program runs on that host, not
+  here: `@srv { %htop }`, `@srv { %vim /etc/hosts }` or `@srv { %bash }`
+  shows the remote program in your terminal (or TUI, or 9mux pane),
+  over the same connection as everything else, with no ssh. It gets
+  every key (Ctrl-] included) and control comes back when it exits;
+  its exit code is `exit_code()`, as for a local one. Its arguments
+  name the host's own files, so `%vim /etc/hosts` edits the host's
+  file in place — unlike a local fullscreen program given a namespace
+  path, nothing is copied here and written back. Under the hood it's a
+  `&pty` job on the host, attached until it exits. For a session you
+  can leave and come back to, start it yourself:
+  `j := @srv { %htop &pty }`, then `attach(j)`.
 
 ## Pty jobs and remote terminals
 
@@ -374,11 +386,12 @@ can jump to what you need instead of reading it as one wall of text:
   `@host{}` (the job record's own files are already correctly rooted
   at whichever host built it). Ctrl-D/Ctrl-C/Ctrl-Z reach the job
   exactly like a real terminal's line discipline would, and its window
-  size follows the attaching terminal's own. Ctrl-] detaches back to
-  the kyu prompt without touching the job itself (typed twice, it
-  reaches the job as a literal Ctrl-] instead — the same escape telnet
-  uses); the job keeps running either way, exactly like a real detached
-  session. Errors clearly for a non-pty job. Outside the interactive
+  size follows the attaching terminal's own. Enter, then `~.`
+  (ssh's escape: `~.` at the start of a line) detaches back to the kyu
+  prompt without touching the job itself; `~~` sends a literal `~`. The
+  job keeps running, exactly like a real detached session, and the same
+  record can be attached again. (It used to be Ctrl-], which took a
+  common key from vim; inside the TUI it didn't detach at all.) Errors clearly for a non-pty job. Outside the interactive
   TUI (plain `-repl` or a script), this puts the local terminal in raw
   mode and streams bytes directly, erroring if stdin isn't a real
   terminal. Inside the interactive TUI, it instead takes over the
@@ -891,7 +904,7 @@ A Unix socket path is capped at 108 bytes by the OS
 
 ## Status
 
-Pre-1.0 (`v0.17.0`). The full v1 build-order plan (namespace
+Pre-1.0 (`v0.18.0`). The full v1 build-order plan (namespace
 core, jobs, kyu, an interactive TUI, session history, remote namespace/
 auth, dotfiles sync) is implemented and covered by real tests — real 9P
 traffic over Unix sockets and TCP, real subprocess execution, real

@@ -8,6 +8,30 @@ once a first tagged release is cut.
 
 ## [Unreleased]
 
+### Added
+
+- A fullscreen program inside `@host { ... }` (anything in
+  `fullscreen_programs`: `vim`, `htop`, `less`, ...) now runs on that
+  host, shown in your terminal, TUI or 9mux pane, with no ssh. Before,
+  it ran on your own machine. It gets every key, returns to the prompt
+  when it exits, and sets `exit_code()`. Its arguments name the host's
+  files.
+- `&pty` works on a fullscreen program, for a session you can detach
+  from and attach again: `j := @srv { %htop &pty }`, then `attach(j)`.
+
+### Changed
+
+- `attach()` detaches with Enter then `~.` (ssh's escape; `~~` sends a
+  literal `~`) instead of Ctrl-], which is vim's jump-to-tag key.
+
+### Fixed
+
+- Detaching from `attach()` inside the TUI didn't work: Ctrl-] went
+  straight to the job, so the only way back was ending it.
+- In plain `-repl` mode, when an attached job ended, the prompt didn't
+  come back until you pressed a key, and that key was lost. Now it comes
+  back on its own.
+
 ## [0.17.0] - 2026-12-02
 
 ### Added

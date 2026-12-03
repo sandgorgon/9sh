@@ -144,11 +144,11 @@ func evalBackground(x *ast.Background, env *Env) (value.Value, error) {
 // ns.Namespace.Attach), starts it, and returns a live job record whose
 // fields write through to the job's namespace files.
 //
-// Rejected outright for a fullscreen program (see isFullscreenProgram,
-// fullscreen.go): there's no real screen to hand a backgrounded process
-// -- it isn't in the foreground -- so running it via /jobs like an
-// ordinary command would just start it with no controlling terminal at
-// all, not something a user backgrounding vim/ssh/etc. actually wants.
+// A fullscreen program (see isFullscreenProgram, fullscreen.go) is
+// rejected with plain `&`: over pipes it would run with no terminal at
+// all, not something a user backgrounding vim/htop/etc. wants. With
+// `&pty` it's allowed -- that's a re-attachable terminal session
+// (`j := @host { %htop &pty }`, then attach(j)).
 // call.NameExpr (the %(expr) form -- see ast.ExternalCall's own doc
 // comment) is resolved first, before even that check, the same order
 // runExternal uses for the foreground case.
@@ -166,15 +166,12 @@ func evalBackgroundSubprocess(call *ast.ExternalCall, env *Env, pty bool) (value
 	if bad := checkNamespaceOnlyName(env, name); bad != nil {
 		return nil, fmt.Errorf("'&': %s", bad.Msg)
 	}
-	if isFullscreenProgram(env, name) {
-		return nil, fmt.Errorf("'&': %s needs a live terminal, can't run in the background", name)
+	if isFullscreenProgram(env, name) && !pty {
+		return nil, fmt.Errorf("'&': %s needs a live terminal, can't run in the background -- use &pty, then attach() to it", name)
 	}
-	namespace := env.Namespace()
-	if namespace == nil {
+	if env.Namespace() == nil {
 		return nil, fmt.Errorf("'&': no namespace attached to this environment (is /jobs bound?)")
 	}
-	ctx := context.Background()
-	jobRoot := env.JobRoot()
 
 	argv := make([]string, len(call.Args)+1)
 	argv[0] = name
@@ -189,18 +186,34 @@ func evalBackgroundSubprocess(call *ast.ExternalCall, env *Env, pty bool) (value
 		}
 		argv[i+1] = s
 	}
+	label := "'&'"
+	if pty {
+		label = "'&pty'"
+	}
+	return startSubprocessJob(env, label, argv, pty)
+}
 
+// startSubprocessJob allocates a subprocess job under env.JobRoot()
+// (local /jobs, or a peer's inside @host{}), writes its argv/cwd/env,
+// opts it into a pty if asked, starts it, and returns its live job
+// record. label prefixes every error ('&', '&pty', or %name for a
+// foreground fullscreen program run on a remote host -- see
+// runExternalFullscreenRemote).
+func startSubprocessJob(env *Env, label string, argv []string, pty bool) (*value.Record, error) {
+	namespace := env.Namespace()
+	ctx := context.Background()
+	jobRoot := env.JobRoot()
 	root, err := namespace.Attach(ctx, "9sh", "")
 	if err != nil {
 		return nil, err
 	}
 	clone, err := openFile(ctx, root, p9.OREAD, jobPath(jobRoot, "clone")...)
 	if err != nil {
-		return nil, fmt.Errorf("'&': %w (is %s bound?)", err, jobPathStr(jobRoot))
+		return nil, fmt.Errorf("%s: %w (is %s bound?)", label, err, jobPathStr(jobRoot))
 	}
 	idBytes, err := readAllFile(ctx, clone)
 	if err != nil {
-		return nil, fmt.Errorf("'&': reading job id: %w", err)
+		return nil, fmt.Errorf("%s: reading job id: %w", label, err)
 	}
 	clone.Close()
 	id := strings.TrimSpace(string(idBytes))
@@ -231,7 +244,7 @@ func evalBackgroundSubprocess(call *ast.ExternalCall, env *Env, pty bool) (value
 		return nil, err
 	}
 	if _, err := argvFile.Write(ctx, 0, []byte(strings.Join(argv, "\n"))); err != nil {
-		return nil, fmt.Errorf("'&': writing argv: %w", err)
+		return nil, fmt.Errorf("%s: writing argv: %w", label, err)
 	}
 	argvFile.Close()
 
@@ -244,7 +257,7 @@ func evalBackgroundSubprocess(call *ast.ExternalCall, env *Env, pty bool) (value
 			return nil, err
 		}
 		if _, err := cwdFile.Write(ctx, 0, []byte(cwd)); err != nil {
-			return nil, fmt.Errorf("'&': writing cwd: %w", err)
+			return nil, fmt.Errorf("%s: writing cwd: %w", label, err)
 		}
 		cwdFile.Close()
 	}
@@ -253,14 +266,14 @@ func evalBackgroundSubprocess(call *ast.ExternalCall, env *Env, pty bool) (value
 	// file is already fully wired, this just populates it from /env's
 	// current contents before start.
 	if envVars, err := envSlice(ctx, namespace); err != nil {
-		return nil, fmt.Errorf("'&': reading /env: %w", err)
+		return nil, fmt.Errorf("%s: reading /env: %w", label, err)
 	} else if envVars != nil {
 		envFile, err := openFile(ctx, root, p9.OWRITE, jobPath(jobRoot, id, "env")...)
 		if err != nil {
 			return nil, err
 		}
 		if _, err := envFile.Write(ctx, 0, []byte(strings.Join(envVars, "\n"))); err != nil {
-			return nil, fmt.Errorf("'&': writing env: %w", err)
+			return nil, fmt.Errorf("%s: writing env: %w", label, err)
 		}
 		envFile.Close()
 	}
@@ -275,11 +288,11 @@ func evalBackgroundSubprocess(call *ast.ExternalCall, env *Env, pty bool) (value
 		// job (see job.go's own guard), matching every other pending-only
 		// config write (argv/cwd/env) already made above.
 		if _, err := ctlFile.Write(ctx, 0, []byte("pty")); err != nil {
-			return nil, fmt.Errorf("'&pty': opting into a pty: %w", err)
+			return nil, fmt.Errorf("%s: opting into a pty: %w", label, err)
 		}
 	}
 	if _, err := ctlFile.Write(ctx, 0, []byte("start")); err != nil {
-		return nil, fmt.Errorf("'&': starting job: %w", err)
+		return nil, fmt.Errorf("%s: starting job: %w", label, err)
 	}
 	ctlFile.Close()
 

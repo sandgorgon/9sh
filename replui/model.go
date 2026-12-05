@@ -22,6 +22,7 @@ package replui
 import (
 	"os"
 	"os/exec"
+	"strings"
 	"time"
 
 	"github.com/sandgorgon/tui/layout"
@@ -80,6 +81,60 @@ type Model struct {
 	tickRunning bool
 
 	helpOpen bool
+
+	// running is the foreground input being evaluated, shortened for
+	// the window title ("" while idle); programTitle is the title a
+	// fullscreen program set (OSC 0/1/2), passed through while it runs;
+	// shownTitle is the window title last sent to the terminal. See
+	// windowTitle and Update.
+	running      string
+	programTitle string
+	shownTitle   string
+}
+
+// fullscreenTitleMsg is widget.Terminal's OnTitle for a fullscreen
+// program: the window title it set.
+type fullscreenTitleMsg struct{ title string }
+
+// maxTitleCommand caps how much of a submitted command the window
+// title shows.
+const maxTitleCommand = 60
+
+// commandTitle shortens submitted source for the window title: its
+// first non-blank line with whitespace collapsed, capped at
+// maxTitleCommand runes, and " …" added when more lines follow (a
+// multi-line block).
+func commandTitle(src string) string {
+	var lines []string
+	for _, l := range strings.Split(src, "\n") {
+		if strings.TrimSpace(l) != "" {
+			lines = append(lines, strings.Join(strings.Fields(l), " "))
+		}
+	}
+	if len(lines) == 0 {
+		return ""
+	}
+	line := lines[0]
+	if r := []rune(line); len(r) > maxTitleCommand {
+		line = string(r[:maxTitleCommand-1]) + "…"
+	}
+	if len(lines) > 1 {
+		line += " …"
+	}
+	return line
+}
+
+// windowTitle is what the terminal's title should say right now: a
+// fullscreen program's own title while it runs and has set one, else
+// "9sh: <command>" while something is being evaluated, else "9sh".
+func (m Model) windowTitle() string {
+	switch {
+	case m.fullscreen != nil && m.programTitle != "":
+		return m.programTitle
+	case m.running != "":
+		return "9sh: " + m.running
+	}
+	return "9sh"
 }
 
 // New builds a Model for env — the same shared *eval.Env every other
@@ -93,7 +148,9 @@ func New(env *eval.Env) Model {
 	}
 }
 
-func (m Model) Init() tui.Cmd { return nil }
+// Init titles the terminal "9sh"; tui.App.Run restores the terminal's
+// previous title when 9sh exits.
+func (m Model) Init() tui.Cmd { return tui.SetTitle("9sh") }
 
 // fullscreenAttach is what kyuReplWidget hands Model when something
 // needs the real screen: either a fullscreen %cmd (see kyu/eval's
@@ -152,7 +209,11 @@ type closeHelpMsg struct{}
 // evaluate() call it names runs on a genuine goroutine submit() spawns
 // itself, reporting back via TakePendingMsg/evalDoneMsg instead (see
 // both their own doc comments).
-type evalStartedMsg struct{}
+type evalStartedMsg struct {
+	// src is what was submitted, for the window title — see
+	// Model.windowTitle.
+	src string
+}
 
 // evalDoneMsg is what kyuReplWidget.TakePendingMsg reports once
 // submit()'s background evaluate() call (see its own doc comment for
@@ -187,7 +248,25 @@ func redrawTickCmd() tui.Cmd {
 	}
 }
 
+// Update handles msg (see update), then sends the terminal a new window
+// title if what it should say has changed.
 func (m Model) Update(msg tui.Msg) (tui.Model, tui.Cmd) {
+	if m.shownTitle == "" {
+		m.shownTitle = "9sh" // what Init set
+	}
+	next, cmd := m.update(msg)
+	nm, ok := next.(Model)
+	if !ok {
+		return next, cmd
+	}
+	if t := nm.windowTitle(); t != nm.shownTitle {
+		nm.shownTitle = t
+		cmd = tui.Batch(cmd, tui.SetTitle(t))
+	}
+	return nm, cmd
+}
+
+func (m Model) update(msg tui.Msg) (tui.Model, tui.Cmd) {
 	switch mm := msg.(type) {
 	case startFullscreenMsg:
 		m.fullscreen = mm.attach
@@ -200,11 +279,14 @@ func (m Model) Update(msg tui.Msg) (tui.Model, tui.Cmd) {
 		// Pass the copy on to the real terminal, so a fullscreen
 		// program's own copy works the same as it would outside 9sh.
 		return m, tui.CopyToClipboard(mm.text)
+	case fullscreenTitleMsg:
+		m.programTitle = mm.title
 	case fullscreenExitedMsg:
 		if m.fullscreen != nil && m.fullscreen.onDone != nil {
 			m.fullscreen.onDone(mm.err)
 		}
 		m.fullscreen = nil
+		m.programTitle = ""
 	case redrawTickMsg:
 		if m.fullscreen != nil || m.replWidget.busy {
 			return m, redrawTickCmd()
@@ -215,12 +297,14 @@ func (m Model) Update(msg tui.Msg) (tui.Model, tui.Cmd) {
 	case closeHelpMsg:
 		m.helpOpen = false
 	case evalStartedMsg:
+		m.running = commandTitle(mm.src)
 		if m.tickRunning {
 			return m, nil
 		}
 		m.tickRunning = true
 		return m, redrawTickCmd()
 	case evalDoneMsg:
+		m.running = ""
 		return m, m.replWidget.applyEvalResult(mm.result)
 	}
 	return m, nil
@@ -243,6 +327,7 @@ func (m Model) View() tui.Node {
 			Stream:      m.fullscreen.stream,
 			OnExit:      func(err error) tui.Msg { return fullscreenExitedMsg{err: err} },
 			OnClipboard: func(text string) tui.Msg { return fullscreenClipboardMsg{text: text} },
+			OnTitle:     func(title string) tui.Msg { return fullscreenTitleMsg{title: title} },
 			WantsRawTab: true,
 			Theme:       m.theme,
 		}).Key("fullscreen-term")

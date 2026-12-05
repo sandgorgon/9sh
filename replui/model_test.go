@@ -395,3 +395,65 @@ func TestHelpOpensAndClosesWithQuestionMark(t *testing.T) {
 		t.Fatalf("expected help closed after a second ?:\n%s", buf)
 	}
 }
+
+// ---- window title ----
+
+func TestCommandTitle(t *testing.T) {
+	cases := []struct{ src, want string }{
+		{`%make "test"`, `%make "test"`},
+		{"  %ls   /jobs  ", "%ls /jobs"},
+		{"\nfor x in [1, 2] {\n  print(x)\n}\n", "for x in [1, 2] { …"},
+		{strings.Repeat("a", 80), strings.Repeat("a", maxTitleCommand-1) + "…"},
+		{"   \n ", ""},
+	}
+	for _, c := range cases {
+		if got := commandTitle(c.src); got != c.want {
+			t.Errorf("commandTitle(%q) = %q, want %q", c.src, got, c.want)
+		}
+	}
+}
+
+// titleSet returns the title a Cmd (possibly a Batch) sets, if any.
+func titleSet(cmd tui.Cmd) (string, bool) {
+	if cmd == nil {
+		return "", false
+	}
+	switch msg := cmd().(type) {
+	case tui.TitleMsg:
+		return msg.Title, true
+	case tui.BatchMsg:
+		for _, c := range msg {
+			if title, ok := titleSet(c); ok {
+				return title, true
+			}
+		}
+	}
+	return "", false
+}
+
+func TestWindowTitleFollowsCommandsAndFullscreenPrograms(t *testing.T) {
+	m := New(eval.NewGlobalEnv(nil))
+	if title, ok := titleSet(m.Init()); !ok || title != "9sh" {
+		t.Fatalf("Init sets title %q (%v), want \"9sh\"", title, ok)
+	}
+
+	step := func(msg tui.Msg, want string) {
+		t.Helper()
+		next, cmd := m.Update(msg)
+		m = next.(Model)
+		title, ok := titleSet(cmd)
+		switch {
+		case want == "" && ok:
+			t.Errorf("%T set title %q, want no change", msg, title)
+		case want != "" && (!ok || title != want):
+			t.Errorf("%T set title %q (%v), want %q", msg, title, ok, want)
+		}
+	}
+	step(evalStartedMsg{src: `%vim "main.go"`}, `9sh: %vim "main.go"`)
+	step(startFullscreenMsg{attach: &fullscreenAttach{cmd: exec.Command("true")}}, "")
+	step(fullscreenTitleMsg{title: "main.go - VIM"}, "main.go - VIM")
+	step(fullscreenTitleMsg{title: "main.go - VIM"}, "")
+	step(fullscreenExitedMsg{}, `9sh: %vim "main.go"`)
+	step(redrawTickMsg{}, "")
+	step(evalDoneMsg{}, "9sh")
+}

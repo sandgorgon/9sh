@@ -875,6 +875,14 @@ several 9sh sessions side by side), see
 project this binary doesn't host itself. The same keybinding reference
 below is built into 9sh: press `?` at an empty prompt any time.
 
+The TUI also sets your terminal's window title, which is what a
+terminal tab or a 9mux pane shows: `9sh` while idle, and
+`9sh: <command>` while something runs (the first line of what you
+typed). While a fullscreen program such as `vim` or an `ssh` session
+runs, its own title is shown instead, if it sets one. When 9sh exits,
+the terminal's previous title comes back (on terminals that keep a
+title stack, which most xterm-compatible ones do).
+
 | Key | Does |
 |---|---|
 | `Enter` | Submit, or keep editing if brackets are still open |
@@ -1000,7 +1008,7 @@ A Unix socket path is capped at 108 bytes by the OS
 
 ## Status
 
-Pre-1.0 (`v0.21.3`). The full v1 build-order plan (namespace
+Pre-1.0 (`v0.22.0`). The full v1 build-order plan (namespace
 core, jobs, kyu, an interactive TUI, session history, remote namespace/
 auth, dotfiles sync) is implemented and covered by real tests — real 9P
 traffic over Unix sockets and TCP, real subprocess execution, real

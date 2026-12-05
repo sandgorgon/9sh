@@ -1285,7 +1285,7 @@ func (w *kyuReplWidget) submit() tui.Cmd {
 	// This Cmd's own closure does no blocking work -- see
 	// evalStartedMsg's doc comment for why that specifically matters
 	// here, unlike an ordinary Cmd.
-	return func() tui.Msg { return evalStartedMsg{} }
+	return func() tui.Msg { return evalStartedMsg{src: src} }
 }
 
 // TakePendingMsg implements tui.PendingMsgSource, the same mechanism

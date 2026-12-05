@@ -8,6 +8,19 @@ once a first tagged release is cut.
 
 ## [Unreleased]
 
+## [0.21.3] - 2026-12-04
+
+### Fixed
+
+- Copying from a fullscreen program now reaches your clipboard. Inside
+  the interactive TUI, programs like `vim`, an `ssh` session or an
+  `attach()`ed job run in 9sh's own terminal emulator, which dropped
+  their copies (the OSC 52 escape code they send to the terminal). 9sh
+  now passes them on to your terminal. Programs can only write the
+  clipboard this way, never read it. This comes from upgrading tui to
+  v0.16.0, which also lets 9mux pass on 9sh's own `Ctrl+C`/`Alt+C`
+  copies.
+
 ## [0.21.2] - 2026-12-03
 
 ### Changed

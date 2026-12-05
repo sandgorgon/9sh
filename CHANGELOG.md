@@ -8,6 +8,16 @@ once a first tagged release is cut.
 
 ## [Unreleased]
 
+## [0.22.0] - 2026-12-04
+
+### Added
+
+- The interactive TUI sets the terminal's window title, which is what a
+  terminal tab or a 9mux pane shows: `9sh` while idle and
+  `9sh: <command>` while something runs. A fullscreen program's own
+  title (`vim`, `ssh`) is shown while it runs. The previous title comes
+  back when 9sh exits. Requires tui v0.17.0.
+
 ## [0.21.3] - 2026-12-04
 
 ### Fixed

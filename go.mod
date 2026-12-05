@@ -4,6 +4,6 @@ go 1.26
 
 require github.com/sandgorgon/9p v0.10.0
 
-require github.com/sandgorgon/tui v0.16.0
+require github.com/sandgorgon/tui v0.17.0
 
 require github.com/sandgorgon/9auth v0.1.0

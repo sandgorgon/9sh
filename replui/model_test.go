@@ -413,47 +413,22 @@ func TestCommandTitle(t *testing.T) {
 	}
 }
 
-// titleSet returns the title a Cmd (possibly a Batch) sets, if any.
-func titleSet(cmd tui.Cmd) (string, bool) {
-	if cmd == nil {
-		return "", false
-	}
-	switch msg := cmd().(type) {
-	case tui.TitleMsg:
-		return msg.Title, true
-	case tui.BatchMsg:
-		for _, c := range msg {
-			if title, ok := titleSet(c); ok {
-				return title, true
-			}
-		}
-	}
-	return "", false
-}
-
 func TestWindowTitleFollowsCommandsAndFullscreenPrograms(t *testing.T) {
-	m := New(eval.NewGlobalEnv(nil))
-	if title, ok := titleSet(m.Init()); !ok || title != "9sh" {
-		t.Fatalf("Init sets title %q (%v), want \"9sh\"", title, ok)
-	}
-
+	var m tui.Model = New(eval.NewGlobalEnv(nil))
 	step := func(msg tui.Msg, want string) {
 		t.Helper()
-		next, cmd := m.Update(msg)
-		m = next.(Model)
-		title, ok := titleSet(cmd)
-		switch {
-		case want == "" && ok:
-			t.Errorf("%T set title %q, want no change", msg, title)
-		case want != "" && (!ok || title != want):
-			t.Errorf("%T set title %q (%v), want %q", msg, title, ok, want)
+		if msg != nil {
+			m, _ = m.Update(msg)
+		}
+		if got := m.(tui.WindowTitler).WindowTitle(); got != want {
+			t.Errorf("after %T: WindowTitle = %q, want %q", msg, got, want)
 		}
 	}
+	step(nil, "9sh")
 	step(evalStartedMsg{src: `%vim "main.go"`}, `9sh: %vim "main.go"`)
-	step(startFullscreenMsg{attach: &fullscreenAttach{cmd: exec.Command("true")}}, "")
+	step(startFullscreenMsg{attach: &fullscreenAttach{cmd: exec.Command("true")}}, `9sh: %vim "main.go"`)
 	step(fullscreenTitleMsg{title: "main.go - VIM"}, "main.go - VIM")
-	step(fullscreenTitleMsg{title: "main.go - VIM"}, "")
 	step(fullscreenExitedMsg{}, `9sh: %vim "main.go"`)
-	step(redrawTickMsg{}, "")
+	step(redrawTickMsg{}, `9sh: %vim "main.go"`)
 	step(evalDoneMsg{}, "9sh")
 }

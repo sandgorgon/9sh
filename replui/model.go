@@ -84,12 +84,10 @@ type Model struct {
 
 	// running is the foreground input being evaluated, shortened for
 	// the window title ("" while idle); programTitle is the title a
-	// fullscreen program set (OSC 0/1/2), passed through while it runs;
-	// shownTitle is the window title last sent to the terminal. See
-	// windowTitle and Update.
+	// fullscreen program set (OSC 0/1/2), passed through while it runs.
+	// See WindowTitle.
 	running      string
 	programTitle string
-	shownTitle   string
 }
 
 // fullscreenTitleMsg is widget.Terminal's OnTitle for a fullscreen
@@ -124,10 +122,12 @@ func commandTitle(src string) string {
 	return line
 }
 
-// windowTitle is what the terminal's title should say right now: a
+// WindowTitle implements tui.WindowTitler: the terminal's title is a
 // fullscreen program's own title while it runs and has set one, else
 // "9sh: <command>" while something is being evaluated, else "9sh".
-func (m Model) windowTitle() string {
+// tui.App.Run writes it whenever it changes, and restores the
+// terminal's previous title when 9sh exits.
+func (m Model) WindowTitle() string {
 	switch {
 	case m.fullscreen != nil && m.programTitle != "":
 		return m.programTitle
@@ -148,9 +148,7 @@ func New(env *eval.Env) Model {
 	}
 }
 
-// Init titles the terminal "9sh"; tui.App.Run restores the terminal's
-// previous title when 9sh exits.
-func (m Model) Init() tui.Cmd { return tui.SetTitle("9sh") }
+func (m Model) Init() tui.Cmd { return nil }
 
 // fullscreenAttach is what kyuReplWidget hands Model when something
 // needs the real screen: either a fullscreen %cmd (see kyu/eval's
@@ -248,25 +246,7 @@ func redrawTickCmd() tui.Cmd {
 	}
 }
 
-// Update handles msg (see update), then sends the terminal a new window
-// title if what it should say has changed.
 func (m Model) Update(msg tui.Msg) (tui.Model, tui.Cmd) {
-	if m.shownTitle == "" {
-		m.shownTitle = "9sh" // what Init set
-	}
-	next, cmd := m.update(msg)
-	nm, ok := next.(Model)
-	if !ok {
-		return next, cmd
-	}
-	if t := nm.windowTitle(); t != nm.shownTitle {
-		nm.shownTitle = t
-		cmd = tui.Batch(cmd, tui.SetTitle(t))
-	}
-	return nm, cmd
-}
-
-func (m Model) update(msg tui.Msg) (tui.Model, tui.Cmd) {
 	switch mm := msg.(type) {
 	case startFullscreenMsg:
 		m.fullscreen = mm.attach

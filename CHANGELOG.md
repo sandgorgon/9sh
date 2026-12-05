@@ -8,6 +8,15 @@ once a first tagged release is cut.
 
 ## [Unreleased]
 
+## [0.22.1] - 2026-12-05
+
+### Fixed
+
+- The window title could stay on `9sh: <command>` after a quick command
+  finished (in testing, 11 of 40 times): the two title updates could
+  reach the terminal in the wrong order. 9sh now names its title through
+  tui v0.18.0's `WindowTitler`, which writes it after each redraw.
+
 ## [0.22.0] - 2026-12-04
 
 ### Added

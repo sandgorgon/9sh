@@ -97,6 +97,17 @@ func TestFullscreenExitedMsgCallsOnDoneAndClearsFullscreen(t *testing.T) {
 	}
 }
 
+func TestFullscreenClipboardMsgCopiesToRealTerminal(t *testing.T) {
+	m := New(eval.NewGlobalEnv(nil))
+	_, cmd := m.Update(fullscreenClipboardMsg{text: "copied"})
+	if cmd == nil {
+		t.Fatal("fullscreenClipboardMsg produced no Cmd; a fullscreen program's copy would be lost")
+	}
+	if msg, ok := cmd().(tui.ClipboardMsg); !ok || msg.Text != "copied" {
+		t.Errorf("Cmd produced %#v, want tui.ClipboardMsg{Text: \"copied\"}", cmd())
+	}
+}
+
 // ---- integration: real tui.App, the part with actual keying-
 // correctness risk (see this package's own doc comment) ----
 

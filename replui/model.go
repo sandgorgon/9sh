@@ -128,6 +128,10 @@ type startFullscreenMsg struct{ attach *fullscreenAttach }
 // node.
 type fullscreenExitedMsg struct{ err error }
 
+// fullscreenClipboardMsg carries text a fullscreen program (vim, an ssh
+// session, an attach()ed job) asked to copy via OSC 52 — see Update.
+type fullscreenClipboardMsg struct{ text string }
+
 type toggleHelpMsg struct{}
 type closeHelpMsg struct{}
 
@@ -192,6 +196,10 @@ func (m Model) Update(msg tui.Msg) (tui.Model, tui.Cmd) {
 		}
 		m.tickRunning = true
 		return m, redrawTickCmd()
+	case fullscreenClipboardMsg:
+		// Pass the copy on to the real terminal, so a fullscreen
+		// program's own copy works the same as it would outside 9sh.
+		return m, tui.CopyToClipboard(mm.text)
 	case fullscreenExitedMsg:
 		if m.fullscreen != nil && m.fullscreen.onDone != nil {
 			m.fullscreen.onDone(mm.err)
@@ -234,6 +242,7 @@ func (m Model) View() tui.Node {
 			Command:     m.fullscreen.cmd,
 			Stream:      m.fullscreen.stream,
 			OnExit:      func(err error) tui.Msg { return fullscreenExitedMsg{err: err} },
+			OnClipboard: func(text string) tui.Msg { return fullscreenClipboardMsg{text: text} },
 			WantsRawTab: true,
 			Theme:       m.theme,
 		}).Key("fullscreen-term")

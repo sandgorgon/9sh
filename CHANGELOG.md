@@ -8,6 +8,14 @@ once a first tagged release is cut.
 
 ## [Unreleased]
 
+## [0.22.2] - 2026-12-05
+
+### Changed
+
+- Upgraded tui to v0.19.0, which adds an undoable app-made edit to
+  `TextArea`. 9sh doesn't use it, so nothing changes in how 9sh
+  behaves.
+
 ## [0.22.1] - 2026-12-05
 
 ### Fixed

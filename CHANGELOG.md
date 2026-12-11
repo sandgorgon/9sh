@@ -8,6 +8,8 @@ once a first tagged release is cut.
 
 ## [Unreleased]
 
+## [0.26.0] - 2026-12-11
+
 ### Changed
 
 - **`getenv` of an unset variable is null, not `""`.** `getenv` now

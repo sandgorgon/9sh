@@ -8,6 +8,27 @@ once a first tagged release is cut.
 
 ## [Unreleased]
 
+### Changed
+
+- `dial()` asks remote servers for 9P2000.u (falling back to 9P2000
+  when they don't speak it), so their errors keep their errno through
+  the namespace: a 9P2000.u client of `9sh -serve`, such as 9vcs, can
+  tell "file exists" or "does not exist" from a broken connection
+  without matching messages. Messages are unchanged.
+- Requires 9p v0.12.1, whose 9P2000.u wire format is not compatible
+  with 9p v0.11.0 and older on 9P2000.u connections. Plain 9P2000
+  clients are not affected.
+
+### Fixed
+
+- Listings of `/jobs`, a job's directory and the namespace root were
+  always encoded as plain 9P2000, so a 9P2000.u client reading them
+  from `9sh -serve` (another 9sh dialing with 9P2000.u, or 9vcs) failed
+  with "trailing bytes after message". They now follow the connection.
+- A directory of a bound remote listed through the namespace failed
+  the same way when the remote and the reader spoke different 9P
+  versions (fixed in 9p v0.12.1).
+
 ## [0.23.0] - 2026-12-10
 
 ### Added

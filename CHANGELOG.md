@@ -8,6 +8,12 @@ once a first tagged release is cut.
 
 ## [Unreleased]
 
+### Changed
+
+- Requires 9auth v0.2.0. Nothing in 9sh changes: v0.2.0 only adds
+  `LoadFrom`, and moving now keeps the family on one 9auth version
+  ahead of 9ramfs's `-tls` listener.
+
 ## [0.24.1] - 2026-12-10
 
 ### Changed

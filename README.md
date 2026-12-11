@@ -102,8 +102,10 @@ job, using the same config, dotfiles and binds as the prompt:
 ```
 
 As in a script file, a builtin that fails returns an error value and
-the program carries on, so it still exits 0. End a call with `?` to stop
-there with exit status 1 instead.
+the program carries on. If the program's final value is an error, it is
+printed to stderr and the exit status is 1; an error from an earlier
+statement doesn't change the status. End a call with `?` to stop there
+with exit status 1.
 
 What follows covers each feature in depth, organized by area so you
 can jump to what you need instead of reading it as one wall of text:

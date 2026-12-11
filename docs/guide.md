@@ -400,7 +400,10 @@ $ 9sh count.ky /local/notes.txt
 ```
 
 `path("...")` turns a string into a namespace path. A script prints only
-its last value; `exit(3)` exits with that status. `source(/local/lib.ky)`
+its last value; if that value is an error, it goes to stderr and the
+script exits with status 1. An error from an earlier line doesn't stop
+the script or change its status unless the call ends in `?`. `exit(3)`
+exits with status 3. `source(/local/lib.ky)`
 runs another file's code in your session.
 
 ## 9. Make it yours: settings and dotfiles

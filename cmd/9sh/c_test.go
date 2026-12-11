@@ -41,10 +41,14 @@ func TestDashC(t *testing.T) {
 		{[]string{"-c", "args", "a", "b"}, 0, "[a, b]"},
 		{[]string{"-c", "cp(/local/in, /local/out)"}, 0, ""},
 		{[]string{"-c", ""}, 0, ""},
-		// As in a script, a failing builtin's error value is printed and
-		// the program goes on; a trailing ? makes it stop the program.
-		{[]string{"-c", "cp(/local/missing, /local/x)"}, 0, "missing"},
+		// A final value that is an error is status 1; a trailing ?
+		// stops the program at that call with status 1.
+		{[]string{"-c", "cp(/local/missing, /local/x)"}, 1, "missing"},
 		{[]string{"-c", "cp(/local/missing, /local/x)?"}, 1, "missing"},
+		{[]string{"-c", `error("boom")`}, 1, "error: boom"},
+		// An error from an earlier statement is an ordinary value: the
+		// program goes on and its status comes from the final value.
+		{[]string{"-c", "cp(/local/missing, /local/x)\n1"}, 0, "1"},
 		{[]string{"-c", "nope("}, 1, "expected"},
 		{[]string{"-repl", "-c", "exit(0)"}, 2, "-c"},
 		{[]string{"-serve", "-listen-unix", filepath.Join(dir, "s.sock"), "-c", "exit(0)"}, 2, "-c"},
@@ -73,5 +77,36 @@ func TestDashCMatchesScript(t *testing.T) {
 	sOut, sStatus := run9shC(t, bin, dir, script, "x")
 	if cOut != sOut || cStatus != sStatus {
 		t.Errorf("-c: %q exit %d; script: %q exit %d; want the same", cOut, cStatus, sOut, sStatus)
+	}
+}
+
+// TestFinalErrorGoesToStderr checks that a program's final error value
+// is printed to stderr, not stdout, for -c and for a script file alike,
+// so `out=$(9sh -c ...)` never captures it as output.
+func TestFinalErrorGoesToStderr(t *testing.T) {
+	bin := build9sh(t)
+	dir := t.TempDir()
+	prog := `to_int("x")`
+	script := filepath.Join(dir, "p.ky")
+	if err := os.WriteFile(script, []byte(prog), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"-c", prog}, {script}} {
+		cmd := exec.Command(bin, args...)
+		cmd.Dir = dir
+		cmd.Env = isolatedEnv(t.TempDir())
+		var stdout, stderr strings.Builder
+		cmd.Stdout, cmd.Stderr = &stdout, &stderr
+		err := cmd.Run()
+		ee, ok := err.(*exec.ExitError)
+		if !ok || ee.ExitCode() != 1 {
+			t.Errorf("9sh %q: %v; want exit status 1", args, err)
+		}
+		if stdout.Len() != 0 {
+			t.Errorf("9sh %q: stdout %q; want nothing", args, stdout.String())
+		}
+		if !strings.Contains(stderr.String(), "is not a valid integer") {
+			t.Errorf("9sh %q: stderr %q; want the error", args, stderr.String())
+		}
 	}
 }

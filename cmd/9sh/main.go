@@ -71,9 +71,17 @@ func run() int {
 	serveOnly := flag.Bool("serve", false,
 		"no prompt: start up as usual (config, dotfiles, binds), then only serve this namespace on -listen and/or -listen-unix until stopped (SIGINT or SIGTERM; SIGHUP is ignored). Logs to stderr; never reads stdin")
 	showVersion := flag.Bool("version", false, "print the 9sh version and exit")
+	program := flag.String("c", "",
+		"run the kyu `program` given here instead of a script file, then exit with its status; any arguments after it become its args")
 	showFingerprint := flag.Bool("fingerprint", false,
 		"print this install's 9auth fingerprint and exit (creating the identity on first use) — what a server lists in its ~/.config/9/authorized-peers to let this 9sh -listen peer in")
 	flag.Parse()
+	programSet := false
+	flag.Visit(func(f *flag.Flag) {
+		if f.Name == "c" {
+			programSet = true
+		}
+	})
 
 	if *showVersion {
 		fmt.Println("9sh " + version)
@@ -103,13 +111,17 @@ func run() int {
 		fmt.Fprintf(os.Stderr, "9sh: -listen-root: %q is not an absolute namespace path\n", *listenRoot)
 		return 2
 	}
+	if programSet && *forceRepl {
+		fmt.Fprintln(os.Stderr, "9sh: -c runs a program and exits; drop -repl")
+		return 2
+	}
 	if *serveOnly {
 		switch {
 		case *listenAddr == "" && *listenUnixPath == "":
 			fmt.Fprintln(os.Stderr, "9sh: -serve needs something to serve on: -listen host:port and/or -listen-unix path")
 			return 2
-		case *forceRepl || len(flag.Args()) > 0:
-			fmt.Fprintln(os.Stderr, "9sh: -serve runs no prompt or script; drop -repl and any script argument")
+		case *forceRepl || programSet || len(flag.Args()) > 0:
+			fmt.Fprintln(os.Stderr, "9sh: -serve runs no prompt or script; drop -repl, -c and any script argument")
 			return 2
 		}
 		remote.Logf = serveLogf
@@ -126,29 +138,16 @@ func run() int {
 		return serve(env, listeners, *listenAddr, *listenUnixPath)
 	}
 
+	if programSet {
+		return runProgram(*program, flag.Args(), env)
+	}
 	if args := flag.Args(); len(args) > 0 {
 		src, err := os.ReadFile(args[0])
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			return 1
 		}
-		// Everything after the script path itself is the script's own
-		// argument list, kyu-visible as `args` (a List of String) --
-		// `9sh script.kyu foo bar` sees args = ["foo", "bar"].
-		env.Define("args", scriptArgsList(args[1:]))
-		// exit()/quit() ends the script early with its own status, and
-		// exit("reason") also prints the reason -- see eval's biExit.
-		ok, exit := runSource(string(src), env)
-		if exit != nil {
-			if exit.Reason != "" {
-				fmt.Fprintln(os.Stderr, exit.Reason)
-			}
-			return exit.Code
-		}
-		if !ok {
-			return 1
-		}
-		return 0
+		return runProgram(string(src), args[1:], env)
 	}
 
 	if !*forceRepl && term.IsTerminal(os.Stdin) {
@@ -465,8 +464,8 @@ func scriptArgsList(scriptArgs []string) *value.List {
 // failure of the source itself; the caller decides what the status
 // means.
 func runSource(src string, env *eval.Env) (ok bool, exit *eval.ExitSignal) {
-	// Covers both script/-c execution (line ~95) and the plain line
-	// REPL's per-line parse (repl(), below) -- native_programs (see
+	// Covers both whole programs (runProgram: a script file or -c) and
+	// the plain line REPL's per-line parse (repl(), below) -- native_programs (see
 	// kyu/eval's IsNativeProgram) is already loaded into env by the time
 	// either reaches here, since config.Load/dotfiles.Load both run
 	// during bootstrap before main ever calls runSource.
@@ -492,6 +491,27 @@ func runSource(src string, env *eval.Env) (ok bool, exit *eval.ExitSignal) {
 		printResult(v)
 	}
 	return true, nil
+}
+
+// runProgram runs a whole kyu program, from a script file or -c, and
+// returns the exit status: args are kyu-visible as `args` (a List of
+// String), so `9sh script.ky foo bar` and `9sh -c PROGRAM foo bar` both
+// see args = ["foo", "bar"]. exit()/quit() ends the program early with
+// its own status, and exit("reason") also prints the reason -- see
+// eval's biExit. A parse error or a runtime error is status 1.
+func runProgram(src string, args []string, env *eval.Env) int {
+	env.Define("args", scriptArgsList(args))
+	ok, exit := runSource(src, env)
+	if exit != nil {
+		if exit.Reason != "" {
+			fmt.Fprintln(os.Stderr, exit.Reason)
+		}
+		return exit.Code
+	}
+	if !ok {
+		return 1
+	}
+	return 0
 }
 
 // printResult prints a top-level evaluation result. Bytes is special-cased:

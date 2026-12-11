@@ -406,6 +406,14 @@ none
 It applies to the whole pipeline on its left, and doesn't hide a
 mistake like a misspelled field name: that's still an error.
 
+`getenv` returns null for a variable that isn't set, so `??` gives it
+a default. A variable set to `""` keeps its empty value:
+
+```
+9sh> getenv("EDITOR") ?? "vi"
+vi
+```
+
 ### Conditions and loops
 
 ```
@@ -491,7 +499,7 @@ A `common.ky` holds the binds and variables you want every time:
 # ~/.config/9/ns/common.ky
 bind dir("/home/me/projects"), /p
 fullscreen_programs := fullscreen_programs + ["btop"]
-setenv("EDITOR", "vim")
+setenv("EDITOR", getenv("EDITOR") ?? "vim")   # unless already set
 ```
 
 After editing these files, `source_config()` runs them again without

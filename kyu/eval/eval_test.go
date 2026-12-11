@@ -1902,16 +1902,66 @@ func TestCdRelativePathResolvesAgainstOsGetwdBeforeAnyCd(t *testing.T) {
 
 func TestGetenvSetenvUnsetenvRoundTrip(t *testing.T) {
 	env := jobsAndEnvVarsEnv(t)
-	if v := runEnv(t, `getenv("NINESH_TEST_VAR")`, env); v.(value.String) != "" {
-		t.Fatalf("unset getenv = %q, want empty string", v)
+	if v := runEnv(t, `getenv("NINESH_TEST_VAR")`, env); v != (value.Null{}) {
+		t.Fatalf("unset getenv = %v, want null", v)
 	}
 	runEnv(t, `setenv("NINESH_TEST_VAR", "hello")`, env)
 	if v := runEnv(t, `getenv("NINESH_TEST_VAR")`, env); v.(value.String) != "hello" {
 		t.Fatalf("getenv after setenv = %q, want %q", v, "hello")
 	}
 	runEnv(t, `unsetenv("NINESH_TEST_VAR")`, env)
-	if v := runEnv(t, `getenv("NINESH_TEST_VAR")`, env); v.(value.String) != "" {
-		t.Fatalf("getenv after unsetenv = %q, want empty string", v)
+	if v := runEnv(t, `getenv("NINESH_TEST_VAR")`, env); v != (value.Null{}) {
+		t.Fatalf("getenv after unsetenv = %v, want null", v)
+	}
+}
+
+// getenv tells set-to-empty, unset and unreadable apart, so ?? and if
+// can act on "unset" alone.
+func TestGetenvUnsetEmptyAndUnreadable(t *testing.T) {
+	env := jobsAndEnvVarsEnv(t)
+	runEnv(t, `setenv("EMPTY", "")`, env)
+	cases := []struct{ src, want string }{
+		{`getenv("EMPTY")`, ""},
+		{`getenv("EMPTY") ?? "d"`, ""}, // set to empty is a choice ?? keeps
+		{`getenv("NOPE") ?? "d"`, "d"},
+		{`if getenv("NOPE") { "set" } else { "unset" }`, "unset"},
+		{`if getenv("EMPTY") { "set" } else { "unset" }`, "set"},
+	}
+	for _, c := range cases {
+		v := runEnv(t, c.src, env)
+		s, ok := v.(value.String)
+		if !ok || string(s) != c.want {
+			t.Errorf("%s = %v, want %q", c.src, v, c.want)
+		}
+	}
+	// No /env in the namespace at all: nothing is set.
+	if v := runEnv(t, `getenv("X")`, jobsEnv(t)); v != (value.Null{}) {
+		t.Errorf("getenv with no /env = %v, want null", v)
+	}
+}
+
+func TestGetenvUnreadableIsAnError(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads any file")
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "SECRET"), []byte("x"), 0o000); err != nil {
+		t.Fatal(err)
+	}
+	env := jobsEnv(t)
+	fsys, err := dirfs.New(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := env.Namespace().BindFS(fsys, "", "/env", ns.Replace); err != nil {
+		t.Fatal(err)
+	}
+	v := runEnv(t, `getenv("SECRET")`, env)
+	if _, ok := v.(value.ErrorVal); !ok {
+		t.Fatalf("unreadable getenv = %v, want an error value", v)
+	}
+	if v := runEnv(t, `getenv("SECRET") ?? "d"`, env); v != value.String("d") {
+		t.Errorf("?? on an unreadable var = %v, want d", v)
 	}
 }
 

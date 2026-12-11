@@ -561,7 +561,10 @@ can jump to what you need instead of reading it as one wall of text:
   `os.Getwd()` before the first `cd()`.
 - `getenv(name)`/`setenv(name, value)`/`unsetenv(name)` read and write
   real files under `/env` — Plan 9's own convention (environment
-  variables *are* namespace files), not hidden shell state.
+  variables *are* namespace files), not hidden shell state. `getenv`
+  of an unset variable is null (so `getenv("EDITOR") ?? "vi"` gives a
+  default), of one set to empty is `""`, and an `/env` it can't read is
+  an error value.
   `ls("/env/*")` to see what's there (or `glob("/env/*")` for just the
   paths) — a plain `%ls /env` won't work: `%cmd` hands a `Path`
   argument to the real external binary as a literal string, with no

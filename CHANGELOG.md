@@ -8,6 +8,8 @@ once a first tagged release is cut.
 
 ## [Unreleased]
 
+## [0.24.1] - 2026-12-10
+
 ### Changed
 
 - `-listen-unix` and `remote.ListenUnix` use 9p's shared `listen`

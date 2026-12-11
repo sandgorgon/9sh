@@ -8,6 +8,8 @@ once a first tagged release is cut.
 
 ## [Unreleased]
 
+## [0.25.0] - 2026-12-11
+
 ### Added
 
 - **`echo`**, which prints a line: `echo("total:", n)`, or

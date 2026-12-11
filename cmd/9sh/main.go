@@ -464,6 +464,17 @@ func scriptArgsList(scriptArgs []string) *value.List {
 // failure of the source itself; the caller decides what the status
 // means.
 func runSource(src string, env *eval.Env) (ok bool, exit *eval.ExitSignal) {
+	v, ok, exit := evalSource(src, env)
+	if v != nil && v.Kind() != "null" {
+		printResult(v)
+	}
+	return ok, exit
+}
+
+// evalSource is runSource without printing: it returns the program's
+// final value (nil after a parse error, runtime error or exit) so
+// runProgram can treat a final error value as a failure.
+func evalSource(src string, env *eval.Env) (v value.Value, ok bool, exit *eval.ExitSignal) {
 	// Covers both whole programs (runProgram: a script file or -c) and
 	// the plain line REPL's per-line parse (repl(), below) -- native_programs (see
 	// kyu/eval's IsNativeProgram) is already loaded into env by the time
@@ -477,20 +488,17 @@ func runSource(src string, env *eval.Env) (ok bool, exit *eval.ExitSignal) {
 		for _, e := range errs {
 			fmt.Fprintln(os.Stderr, e)
 		}
-		return false, nil
+		return nil, false, nil
 	}
 	v, err := eval.Eval(prog, env)
 	if sig, ok := eval.AsExit(err); ok {
-		return true, &sig
+		return nil, true, &sig
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
-		return false, nil
+		return nil, false, nil
 	}
-	if v.Kind() != "null" {
-		printResult(v)
-	}
-	return true, nil
+	return v, true, nil
 }
 
 // runProgram runs a whole kyu program, from a script file or -c, and
@@ -498,10 +506,20 @@ func runSource(src string, env *eval.Env) (ok bool, exit *eval.ExitSignal) {
 // String), so `9sh script.ky foo bar` and `9sh -c PROGRAM foo bar` both
 // see args = ["foo", "bar"]. exit()/quit() ends the program early with
 // its own status, and exit("reason") also prints the reason -- see
-// eval's biExit. A parse error or a runtime error is status 1.
+// eval's biExit. A parse error or a runtime error is status 1, and so is
+// a final value that is an error: it is printed to stderr, not stdout,
+// so a caller sees the failure in the status and not in the output.
+// Error values from earlier statements are still ordinary values.
 func runProgram(src string, args []string, env *eval.Env) int {
 	env.Define("args", scriptArgsList(args))
-	ok, exit := runSource(src, env)
+	v, ok, exit := evalSource(src, env)
+	if e, isErr := v.(value.ErrorVal); isErr {
+		fmt.Fprintln(os.Stderr, e.String())
+		return 1
+	}
+	if v != nil && v.Kind() != "null" {
+		printResult(v)
+	}
 	if exit != nil {
 		if exit.Reason != "" {
 			fmt.Fprintln(os.Stderr, exit.Reason)

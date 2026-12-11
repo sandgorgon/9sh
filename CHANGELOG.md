@@ -17,6 +17,15 @@ once a first tagged release is cut.
   `9sh -c 'cp(/local/a.txt, /n/ram/a.txt)?'` copies a file into a bound
   server from another shell; the trailing `?` makes a failed copy exit 1.
 
+### Changed
+
+- A script or `-c` program whose final value is an error now exits with
+  status 1 and prints the error to stderr. Before, it printed the error
+  to stdout and exited 0, so a caller saw success. Errors from earlier
+  statements are still ordinary values that don't change the status;
+  end a call with `?` to stop there. A script that deliberately ends in
+  an error value now exits 1.
+
 ## [0.22.2] - 2026-12-05
 
 ### Changed

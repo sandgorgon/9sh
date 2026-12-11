@@ -580,6 +580,9 @@ func evalBinary(x *ast.BinaryExpr, env *Env) (value.Value, error) {
 	if x.Op == token.AND || x.Op == token.OR {
 		return evalLogical(x, env)
 	}
+	if x.Op == token.COALESCE {
+		return evalCoalesce(x, env)
+	}
 	l, err := evalExpr(x.Left, env)
 	if err != nil {
 		return nil, err
@@ -600,6 +603,23 @@ func evalBinary(x *ast.BinaryExpr, env *Env) (value.Value, error) {
 	default:
 		return nil, fmt.Errorf("eval: unknown binary operator %s", x.Op)
 	}
+}
+
+// evalCoalesce implements `a ?? b`: a's value, unless that is null or
+// an error value, in which case b's — evaluated only then. A hard error
+// evaluating a (an undefined name, a missing field) is not caught: it
+// stops evaluation as it would anywhere else, so a typo can't hide
+// behind a default.
+func evalCoalesce(x *ast.BinaryExpr, env *Env) (value.Value, error) {
+	l, err := evalExpr(x.Left, env)
+	if err != nil {
+		return nil, err
+	}
+	switch l.(type) {
+	case value.Null, value.ErrorVal:
+		return evalExpr(x.Right, env)
+	}
+	return l, nil
 }
 
 // evalLogical implements `&&`/`||`, short-circuiting on the same

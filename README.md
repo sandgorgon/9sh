@@ -483,14 +483,14 @@ can jump to what you need instead of reading it as one wall of text:
 
 ## Language basics
 
-- `echo "total:" n` prints a line. It is the one function called like a
-  shell command, with space-separated arguments and no parentheses
-  (`echo(a, b)` works too), and it prints as it runs, so scripts and
-  loops can report progress. In a background job it writes to the
+- `echo("total:", n)` prints a line, its arguments separated by
+  spaces. It prints as it runs, so scripts and loops can report
+  progress. In a background job it writes to the
   job's stdout; in `hosts_run`, to each host's `output`.
 - A block with no `|params|` that's handed one argument calls it `_`:
   `ls("/code/*") | where { _.size > 1000 }` is
-  `where { |f| f.size > 1000 }`. `||`, `&&` and `!` short-circuit;
+  `where { |f| f.size > 1000 }`. `a ?? b` is `a`, or `b` when `a` is
+  null or an error: `to_int(s) ?? 0`. `||`, `&&` and `!` short-circuit;
   only `false`, `null` and an error are false. The
   [reference](docs/reference.md#operators) has every operator.
 - `while cond { ... }` loops, with `break`/`continue` — kyu's only loop

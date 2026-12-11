@@ -1712,7 +1712,7 @@ func TestExitAndQuitLeaveTheTUI(t *testing.T) {
 func TestEchoGoesToTheTranscript(t *testing.T) {
 	w := newTestReplWidget(t)
 	before := len(w.lines)
-	res := w.evaluate("echo \"one\"\necho\necho \"two\" 2\n\"value\"")
+	res := w.evaluate("echo(\"one\")\necho()\necho(\"two\", 2)\n\"value\"")
 	var got []string
 	for _, ln := range res.lines {
 		got = append(got, ln.text)

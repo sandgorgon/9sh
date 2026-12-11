@@ -84,11 +84,11 @@ port 2049
 `to_str` turns any value into a string. `+` doesn't mix strings and
 numbers, so `to_str` (or `format`) is how you build text.
 
-To print a line, use `echo`. Like a shell's, it takes its arguments
-without parentheses and puts spaces between them:
+To print a line, use `echo`. It's a function like the others, so its
+arguments go in parentheses, and it puts spaces between them:
 
 ```
-9sh> echo "port is" r.port
+9sh> echo("port is", r.port)
 port is 2049
 ```
 
@@ -387,11 +387,24 @@ defaults:
 | Joining | `+` also joins strings, lists and paths: `/n + "web1"` is `/n/web1` |
 | Comparison | `== != < > <= >=` |
 | Logic | `&& \|\| !`, which stop as soon as the answer is known |
+| Default | `a ?? b` is `a`, or `b` when `a` is null or an error |
 
 Only `false`, `null` and an error count as false: `0`, `""` and `[]`
 are true. So
 `where { _.size > 0 || _.is_dir }` keeps non-empty files and every
 directory.
+
+`??` fills in a default for something missing or failed:
+
+```
+9sh> to_int("x") ?? 0
+0
+9sh> [] | first ?? "none"
+none
+```
+
+It applies to the whole pipeline on its left, and doesn't hide a
+mistake like a misspelled field name: that's still an error.
 
 ### Conditions and loops
 
@@ -442,12 +455,12 @@ it `echo`es, as it runs, and its last value:
 
 ```
 # greet.ky
-args | each { echo "hello" _ }
-echo "done"
+args | each { echo("hello", _) }
+echo("done")
 ```
 
 Any other value is dropped, even `%cmd` output, so `echo` it to see it:
-`echo (%date)`. If the last value is an error, it goes to stderr and the
+`echo(%date)`. If the last value is an error, it goes to stderr and the
 script exits with status 1. An error from an earlier line doesn't stop
 the script or change its status unless the call ends in `?`. `exit(3)`
 exits with status 3. `source(/local/lib.ky)`

@@ -698,10 +698,10 @@ Printing lines, and text, patterns, numbers and times.
 ### echo
 
 ```
-echo arg1 arg2 ...  or  echo(args...)  or  ... | echo
+echo(args...)  or  ... | echo
 ```
 
-Prints its arguments as one line, separated by spaces: echo "total:" n. Strings are printed without quotes, a %cmd's output as its text, anything else as the prompt shows it. Unlike other functions it needs no parentheses: its arguments are space-separated operands to the end of the statement (a name, a literal, r.field, f(x)); group anything with an operator, echo ("n = " + to_str(n)), or a %cmd, echo (%date). A bare echo prints an empty line. It prints as it runs, so it works in scripts, loops and each blocks, and returns null. In a background job it writes to the job's stdout; in hosts_run, to that host's output column.
+Prints its arguments as one line, separated by spaces: echo("total:", n). Strings are printed without quotes, a %cmd's output as its text, anything else as the prompt shows it; echo() prints an empty line. Like every kyu function it needs parentheses: echo "hi", the way a shell spells it, is a parse error that shows the right form. It prints as it runs, so it works in scripts, loops and each blocks, and returns null. In a background job it writes to the job's stdout; in hosts_run, to that host's output column.
 
 <a id="format"></a>
 ### format
@@ -928,10 +928,10 @@ Operators, blocks, control flow and errors.
 ### operators
 
 ```
-a + b  a == b  a && b  !a  x?  ...
+a + b  a == b  a && b  !a  a ?? b  x?  ...
 ```
 
-Arithmetic: + - * / % (/ between Ints is whole-number division). + also joins Strings, Lists and Paths (/n + "x" is /n/x). Comparison: == != &lt; > &lt;= >=. Logic: && || ! — they short-circuit and always give true or false; only false, null and an error value count as false (0, "" and [] are true). x? returns early from the enclosing block or function with x when x is an error, and is x otherwise. | pipes a value into a function as its last argument. Precedence, loosest first: |, ||, &&, == !=, &lt; > &lt;= >=, + -, * / %, then ! and postfix . () ?.
+Arithmetic: + - * / % (/ between Ints is whole-number division). + also joins Strings, Lists and Paths (/n + "x" is /n/x). Comparison: == != &lt; > &lt;= >=. Logic: && || ! — they short-circuit and always give true or false; only false, null and an error value count as false (0, "" and [] are true). a ?? b is a, unless a is null or an error value, then b (evaluated only then): to_int(s) ?? 0, capture(line, re) ?? [], xs | first ?? "none". A hard error in a (an undefined name, a missing field) isn't caught. x? returns early from the enclosing block or function with x when x is an error, and is x otherwise. | pipes a value into a function as its last argument. Precedence, loosest first: ??, |, ||, &&, == !=, &lt; > &lt;= >=, + -, * / %, then ! and postfix . () ?.
 
 <a id="closures"></a>
 ### { ... }

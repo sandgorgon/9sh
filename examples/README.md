@@ -25,7 +25,7 @@ the real binary (not just written prose). Run any of them directly:
 | `10_regex_and_collections.ky` | `match`/`capture`/`replace_re`, `range`, `zip`, `keys`/`values` |
 | `11_pty_jobs_and_attach.ky` | `&pty`, `status.pty`, `ctl resize`, a `&pty` job's writable `stdin` field — plus, in a comment at the bottom (not run by the script, see below), how to try `attach(job)` yourself and detach with Enter `~.` |
 | `12_host_paths.ky` | `host_path()`: a namespace `Path` back to a real OS path `String`, through a `dir()` bind and a path-bind, and handed to a real `%cmd` |
-| `13_echo_and_shorthand.ky` | `echo` (printing as a script runs, command-style arguments, grouping), `_` for a block's one argument, nested blocks |
+| `13_echo_and_shorthand.ky` | `echo` (printing as a script runs), `_` for a block's one argument, nested blocks |
 
 ## Important: script mode only prints the *last* expression (and what it echoes)
 

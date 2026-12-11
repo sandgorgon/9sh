@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sandgorgon/9sh/kyu/parser"
 	"github.com/sandgorgon/9sh/kyu/value"
 )
 
@@ -20,18 +21,17 @@ func echoed(t *testing.T, env *Env, src string) (string, value.Value) {
 
 func TestEcho(t *testing.T) {
 	cases := []struct{ src, want string }{
-		{`echo "hello"`, "hello\n"},
-		{`echo "a" "b" 1 true null`, "a b 1 true null\n"},
-		{`echo("a", 2)`, "a 2\n"},
-		{`echo [1, "x"] {k: 2}`, "[1, x] {k: 2}\n"},
-		{`n := 3; echo "n is" n`, "n is 3\n"},
-		{`r := {k: 2}; echo r.k upper("x")`, "2 X\n"},
-		{`echo ("n = " + to_str(4))`, "n = 4\n"},
+		{`echo("hello")`, "hello\n"},
+		{`echo("a", "b", 1, true, null)`, "a b 1 true null\n"},
+		{`echo([1, "x"], {k: 2})`, "[1, x] {k: 2}\n"},
+		{`n := 3; echo("n is", n)`, "n is 3\n"},
+		{`r := {k: 2}; echo(r.k, upper("x"))`, "2 X\n"},
+		{`echo("n = " + to_str(4))`, "n = 4\n"},
 		{`"piped" | echo`, "piped\n"},
-		{`[1, 2] | each { echo "item" _ }`, "item 1\nitem 2\n"},
-		{`echo`, "\n"},
-		{`echo ""`, "\n"},
-		{`i := 0; while i < 2 { echo i; i = i + 1 }`, "0\n1\n"},
+		{`[1, 2] | each { echo("item", _) }`, "item 1\nitem 2\n"},
+		{`echo()`, "\n"},
+		{`echo("")`, "\n"},
+		{`i := 0; while i < 2 { echo(i); i = i + 1 }`, "0\n1\n"},
 		{`f := echo; f("via a variable")`, "via a variable\n"},
 	}
 	for _, c := range cases {
@@ -48,7 +48,7 @@ func TestEcho(t *testing.T) {
 // A %cmd's output is written raw, without doubling its final newline.
 func TestEchoBytes(t *testing.T) {
 	skipUnlessOnPath(t, "printf")
-	got, _ := echoed(t, jobsEnv(t), `echo (%printf "%s\\n%s\\n" "two" "lines")`)
+	got, _ := echoed(t, jobsEnv(t), `echo(%printf "%s\\n%s\\n" "two" "lines")`)
 	if got != "two\nlines\n" {
 		t.Errorf("wrote %q", got)
 	}
@@ -57,7 +57,7 @@ func TestEchoBytes(t *testing.T) {
 // In a background job, echo writes to the job's stdout, not the screen.
 func TestEchoInBackgroundJob(t *testing.T) {
 	env := jobsEnv(t)
-	got, v := echoed(t, env, "j := { echo \"from the job\"; 7 } &\nj | wait\nj.stdout")
+	got, v := echoed(t, env, "j := { echo(\"from the job\"); 7 } &\nj | wait\nj.stdout")
 	if got != "" {
 		t.Errorf("the foreground's output got %q", got)
 	}
@@ -71,7 +71,7 @@ func TestEchoInBackgroundJob(t *testing.T) {
 func TestEchoInHostsRun(t *testing.T) {
 	for _, parallel := range []string{"true", "false"} {
 		env, _, _ := hostsRunEnv(t)
-		got, v := echoed(t, env, `hosts_run(["alpha", "beta"], { echo "hi from" _; "done" }, `+parallel+`)`)
+		got, v := echoed(t, env, `hosts_run(["alpha", "beta"], { echo("hi from", _); "done" }, `+parallel+`)`)
 		if got != "" {
 			t.Errorf("parallel=%s: the screen got %q", parallel, got)
 		}
@@ -117,6 +117,22 @@ func TestHostsRunImplicitHost(t *testing.T) {
 	for i, h := range []string{"alpha", "beta"} {
 		if out := field(rows[i], "output"); out != "on "+h {
 			t.Errorf("%s's output = %q", h, out)
+		}
+	}
+}
+
+// Written the shell way, echo is a parse error that says how to write
+// it, not two statements that silently print nothing.
+func TestEchoAsCommandIsAnError(t *testing.T) {
+	for src, want := range map[string]string{
+		`echo "hi"`:        `echo is a function: write echo("hi")`,
+		`n := 1; echo n`:   `echo is a function: write echo(...)`,
+		`x := 1; echo 2 3`: `echo is a function`,
+	} {
+		p := parser.New(src)
+		p.ParseProgram()
+		if errs := p.Errors(); len(errs) == 0 || !strings.Contains(errs[0].Error(), want) {
+			t.Errorf("%s: errors %v, want %q", src, errs, want)
 		}
 	}
 }

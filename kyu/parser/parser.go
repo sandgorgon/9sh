@@ -287,7 +287,8 @@ func (p *Parser) parseBlock() []ast.Stmt {
 type precedence int
 
 const (
-	LOWEST precedence = iota
+	LOWEST    precedence = iota
+	COALESCE_            // ?? is looser than |, so `xs | first ?? d` defaults the whole pipeline
 	PIPE_
 	OR_
 	AND_
@@ -300,6 +301,7 @@ const (
 )
 
 var precedences = map[token.Kind]precedence{
+	token.COALESCE: COALESCE_,
 	token.PIPE:     PIPE_,
 	token.OR:       OR_,
 	token.AND:      AND_,
@@ -347,6 +349,9 @@ func (p *Parser) parsePrefix() ast.Expr {
 		if p.isNativeProgram != nil && p.isNativeProgram(p.cur.Literal) {
 			return p.parseNativeCall()
 		}
+		if p.cur.Literal == "echo" && startsCommandArg(p.peek.Kind) {
+			p.echoAsCommand()
+		}
 		return p.parseIdentOrCall()
 	case token.INT:
 		return p.parseIntLit()
@@ -390,6 +395,31 @@ func (p *Parser) parsePrefix() ast.Expr {
 		p.errorf("unexpected token %s(%q)", p.cur.Kind, p.cur.Literal)
 		return nil
 	}
+}
+
+// startsCommandArg reports whether a token after a name begins an
+// argument written shell-style, without parentheses: a literal, a name,
+// a list or a negation. kyu has no such calls, so `echo "hi"` would be
+// two statements, echo and "hi", and print nothing.
+func startsCommandArg(k token.Kind) bool {
+	switch k {
+	case token.STRING, token.INT, token.FLOAT, token.DURATION, token.PATH,
+		token.IDENT, token.TRUE, token.FALSE, token.NULL,
+		token.LBRACKET, token.NOT:
+		return true
+	}
+	return false
+}
+
+// echoAsCommand reports `echo "hi"`, written the way a shell spells it,
+// as the error it is in kyu instead of letting it parse as two
+// statements that print nothing: echo is a function like any other.
+func (p *Parser) echoAsCommand() {
+	example := "echo(...)"
+	if p.peek.Kind == token.STRING {
+		example = fmt.Sprintf("echo(%q)", p.peek.Literal)
+	}
+	p.errorf("echo is a function: write %s", example)
 }
 
 func (p *Parser) parseIdentOrCall() ast.Expr {
@@ -623,7 +653,7 @@ func endsExternalCallArgs(k token.Kind) bool {
 	switch k {
 	case token.NEWLINE, token.SEMI, token.EOF, token.PIPE, token.AMP,
 		token.RPAREN, token.RBRACE, token.RBRACKET, token.COMMA,
-		token.AND, token.OR:
+		token.AND, token.OR, token.COALESCE:
 		return true
 	}
 	return false

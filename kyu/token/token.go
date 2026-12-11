@@ -32,6 +32,7 @@ const (
 	GE       // >=
 	AND      // &&
 	OR       // ||
+	COALESCE // ??  (a ?? b: b when a is null or an error value)
 	NOT      // !
 	QUESTION // ?
 	AMP      // &  (background job, reserved for Phase 2)
@@ -142,6 +143,8 @@ func (k Kind) String() string {
 		return ">="
 	case AND:
 		return "&&"
+	case COALESCE:
+		return "??"
 	case OR:
 		return "||"
 	case NOT:

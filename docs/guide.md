@@ -84,6 +84,18 @@ port 2049
 `to_str` turns any value into a string. `+` doesn't mix strings and
 numbers, so `to_str` (or `format`) is how you build text.
 
+To print a line, use `echo`. It's a function like the others, so its
+arguments go in parentheses, and it puts spaces between them:
+
+```
+9sh> echo("port is", r.port)
+port is 2049
+```
+
+The prompt shows a line's value by itself, so at the prompt you rarely
+need `echo`. It matters in scripts and loops, which don't print every
+value (see [section 8](#8-write-kyu-functions-loops-errors-scripts)).
+
 When you don't know a function, ask 9sh:
 
 ```
@@ -269,7 +281,19 @@ so you filter and sort by field name, not by column position:
 ```
 
 `{ |x| ... }` is a function; `where`, `each`, `sort_by` and friends call
-it for every element. The functions you'll use most:
+it for every element. For a one-parameter function there's a shorter
+way to write it: leave out `|x|` and call the element `_`.
+
+```
+9sh> [1, 2, 3] | each { _ * 2 }
+[2, 4, 6]
+9sh> ls("/local/*") | where { !_.is_dir } | count
+1
+```
+
+Inside a block within a block, `_` is the inner one's. Name the
+parameter when you need the outer one too, or when a name makes the
+function clearer. The functions you'll use most:
 
 | Function | Does |
 |---|---|
@@ -355,6 +379,33 @@ defaults:
 3
 ```
 
+### Operators
+
+| | |
+|---|---|
+| Arithmetic | `+ - * / %`; `/` between whole numbers drops the remainder |
+| Joining | `+` also joins strings, lists and paths: `/n + "web1"` is `/n/web1` |
+| Comparison | `== != < > <= >=` |
+| Logic | `&& \|\| !`, which stop as soon as the answer is known |
+| Default | `a ?? b` is `a`, or `b` when `a` is null or an error |
+
+Only `false`, `null` and an error count as false: `0`, `""` and `[]`
+are true. So
+`where { _.size > 0 || _.is_dir }` keeps non-empty files and every
+directory.
+
+`??` fills in a default for something missing or failed:
+
+```
+9sh> to_int("x") ?? 0
+0
+9sh> [] | first ?? "none"
+none
+```
+
+It applies to the whole pipeline on its left, and doesn't hide a
+mistake like a misspelled field name: that's still an error.
+
 ### Conditions and loops
 
 ```
@@ -399,8 +450,17 @@ args | each { |f| {file: f, lines: cat(path(f)) | trim | split("\n") | count} }
 $ 9sh count.ky /local/notes.txt
 ```
 
-`path("...")` turns a string into a namespace path. A script prints only
-its last value; if that value is an error, it goes to stderr and the
+`path("...")` turns a string into a namespace path. A script prints what
+it `echo`es, as it runs, and its last value:
+
+```
+# greet.ky
+args | each { echo("hello", _) }
+echo("done")
+```
+
+Any other value is dropped, even `%cmd` output, so `echo` it to see it:
+`echo(%date)`. If the last value is an error, it goes to stderr and the
 script exits with status 1. An error from an earlier line doesn't stop
 the script or change its status unless the call ends in `?`. `exit(3)`
 exits with status 3. `source(/local/lib.ky)`

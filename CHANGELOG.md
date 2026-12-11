@@ -8,6 +8,44 @@ once a first tagged release is cut.
 
 ## [Unreleased]
 
+### Added
+
+- **`echo`**, which prints a line: `echo("total:", n)`, or
+  `x | echo`; `echo()` prints an empty line. Until now a script had no way to print
+  as it ran: it showed only its last value, and a `%echo` inside it was
+  captured and dropped. `echo` prints as it runs, in a script, `-c`,
+  `-repl` or the TUI's transcript; in a background job it goes to the
+  job's stdout, and in `hosts_run` to that host's `output`. Like every
+  kyu function it takes parentheses: `echo "hi"`, the shell's spelling,
+  is a parse error that shows `echo("hi")`, rather than two statements
+  that silently print nothing.
+- **`_`, a block's one argument.** A block with no `|params|` that is
+  called with one argument gets it as `_`:
+  `ls("/code/*") | where { _.size > 1000 }` is
+  `where { |f| f.size > 1000 }`. A nested block's `_` is its own. Every
+  such call was an error before, so no working script changes; calling
+  a parameterless block with two or more arguments still is one, and
+  its message now mentions `_`. `hosts_run` passes the host to such a
+  block too.
+- **`??`, a default.** `a ?? b` is `a`, unless it is null or an error
+  value, in which case it is `b`, evaluated only then:
+  `to_int(s) ?? 0`, `capture(line, re) ?? []`,
+  `xs | first ?? "none"` (it is looser than `|`). A hard error on the
+  left, such as a misspelled field, isn't caught. `x ?? 5` used to
+  parse, silently, as `x??` followed by a separate statement `5`.
+- Reference entries for the operators (`+ - * / %`, comparisons,
+  `&& || !`, `??`, `?`, `|`, precedence and what counts as false) and for
+  blocks; the guide covers `echo`, `_` and operators; a new example,
+  `examples/13_echo_and_shorthand.ky`; and CONTRIBUTING.md.
+
+### Changed
+
+- `9sh -version` reports the module version for a `go install` build
+  instead of `dev`.
+- Requires 9p v0.12.3, 9auth v0.2.1 and tui v0.19.1 (documentation
+  releases; nothing in 9sh changes).
+- The README describes the rest of the 9 family.
+
 ## [0.24.3] - 2026-12-11
 
 ### Changed

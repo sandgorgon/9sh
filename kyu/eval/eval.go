@@ -107,6 +107,11 @@ func NewGlobalEnv(namespace *ns.Namespace) *Env {
 	// cat/cp need the calling Env's namespace — same closure-capture
 	// shape as glob/checkout above. See cat.go's biCat, cp.go's biCp doc
 	// comments.
+	// echo writes to the calling Env's output sink — same closure-capture
+	// shape as cat below. See echo.go's biEcho doc comment.
+	env.Define("echo", &Builtin{Name: "echo", Fn: func(args []value.Value) (value.Value, error) {
+		return biEcho(env, args)
+	}})
 	env.Define("cat", &Builtin{Name: "cat", Fn: func(args []value.Value) (value.Value, error) {
 		return biCat(env, args)
 	}})
@@ -575,6 +580,9 @@ func evalBinary(x *ast.BinaryExpr, env *Env) (value.Value, error) {
 	if x.Op == token.AND || x.Op == token.OR {
 		return evalLogical(x, env)
 	}
+	if x.Op == token.COALESCE {
+		return evalCoalesce(x, env)
+	}
 	l, err := evalExpr(x.Left, env)
 	if err != nil {
 		return nil, err
@@ -595,6 +603,23 @@ func evalBinary(x *ast.BinaryExpr, env *Env) (value.Value, error) {
 	default:
 		return nil, fmt.Errorf("eval: unknown binary operator %s", x.Op)
 	}
+}
+
+// evalCoalesce implements `a ?? b`: a's value, unless that is null or
+// an error value, in which case b's — evaluated only then. A hard error
+// evaluating a (an undefined name, a missing field) is not caught: it
+// stops evaluation as it would anywhere else, so a typo can't hide
+// behind a default.
+func evalCoalesce(x *ast.BinaryExpr, env *Env) (value.Value, error) {
+	l, err := evalExpr(x.Left, env)
+	if err != nil {
+		return nil, err
+	}
+	switch l.(type) {
+	case value.Null, value.ErrorVal:
+		return evalExpr(x.Right, env)
+	}
+	return l, nil
 }
 
 // evalLogical implements `&&`/`||`, short-circuiting on the same

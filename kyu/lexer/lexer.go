@@ -223,6 +223,10 @@ func (l *Lexer) Next() token.Token {
 	case '@':
 		return l.emitAt(token.AT, "@", line, col)
 	case '?':
+		if l.peek() == '?' {
+			l.advance()
+			return l.emitAt(token.COALESCE, "??", line, col)
+		}
 		return l.emitAt(token.QUESTION, "?", line, col)
 	case '.':
 		if !endsValue(l.lastKind) && isDigit(l.peek()) {

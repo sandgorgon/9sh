@@ -1446,6 +1446,13 @@ func (w *kyuReplWidget) evaluate(src string) evalResult {
 		w.env.SetExternalOutputSink(func(stderr []byte) {
 			res.lines = append(res.lines, textLines(string(stderr), resultStyle)...)
 		})
+		// echo's lines, in order with everything else the evaluation
+		// shows. Not textLines: an empty echo is still a (blank) line.
+		w.env.SetOutputSink(func(p []byte) {
+			for _, row := range strings.Split(strings.TrimSuffix(string(p), "\n"), "\n") {
+				res.lines = append(res.lines, replLine{text: row, style: resultStyle})
+			}
+		})
 		w.env.SetHistoryAccess(&eval.HistoryAccess{
 			List:   w.historySnapshot,
 			Delete: w.deleteHistoryEntry,
@@ -1469,6 +1476,7 @@ func (w *kyuReplWidget) evaluate(src string) evalResult {
 		w.env.SetFullscreenHandler(nil)
 		w.env.SetAttachHandler(nil)
 		w.env.SetExternalOutputSink(nil)
+		w.env.SetOutputSink(nil)
 		w.env.SetHistoryAccess(nil)
 		w.env.SetWrapAccess(nil)
 	}

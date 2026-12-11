@@ -15,8 +15,8 @@ Start with the [guide](guide.md).
 - **Running programs and jobs**: [`%cmd`](#pct-cmd), [`native_programs`](#native-programs), [`&`](#amp), [`&pty`](#amp-pty), [`wait`](#wait), [`ps`](#ps), [`attach`](#attach), [`exit_code`](#exit-code), [`cd`](#cd), [`pwd`](#pwd), [`host`](#host), [`exit`](#exit), [`quit`](#quit)
 - **Variables and environment**: [`vars`](#vars), [`unset`](#unset), [`getenv`](#getenv), [`setenv`](#setenv), [`unsetenv`](#unsetenv)
 - **Data pipelines**: [`where`](#where), [`select`](#select), [`get_field`](#get-field), [`sort_by`](#sort-by), [`group_by`](#group-by), [`each`](#each), [`take`](#take), [`first`](#first), [`last`](#last), [`count`](#count), [`skip`](#skip), [`reverse`](#reverse), [`uniq`](#uniq), [`flatten`](#flatten), [`sum`](#sum), [`min`](#min), [`max`](#max), [`avg`](#avg), [`any`](#any), [`all`](#all), [`range`](#range), [`zip`](#zip), [`keys`](#keys), [`values`](#values), [`to_json`](#to-json), [`from_json`](#from-json)
-- **Strings and conversion**: [`format`](#format), [`to_str`](#to-str), [`to_int`](#to-int), [`to_float`](#to-float), [`round`](#round), [`split`](#split), [`trim`](#trim), [`replace`](#replace), [`contains`](#contains), [`join`](#join), [`len`](#len), [`repeat`](#repeat), [`pad_left`](#pad-left), [`pad_right`](#pad-right), [`upper`](#upper), [`lower`](#lower), [`starts_with`](#starts-with), [`ends_with`](#ends-with), [`index_of`](#index-of), [`match`](#match), [`capture`](#capture), [`replace_re`](#replace-re), [`format_time`](#format-time), [`humanize_time`](#humanize-time)
-- **Control flow and errors**: [`if`](#if), [`while`](#while), [`error`](#error), [`help`](#help)
+- **Printing, strings and conversion**: [`echo`](#echo), [`format`](#format), [`to_str`](#to-str), [`to_int`](#to-int), [`to_float`](#to-float), [`round`](#round), [`split`](#split), [`trim`](#trim), [`replace`](#replace), [`contains`](#contains), [`join`](#join), [`len`](#len), [`repeat`](#repeat), [`pad_left`](#pad-left), [`pad_right`](#pad-right), [`upper`](#upper), [`lower`](#lower), [`starts_with`](#starts-with), [`ends_with`](#ends-with), [`index_of`](#index-of), [`match`](#match), [`capture`](#capture), [`replace_re`](#replace-re), [`format_time`](#format-time), [`humanize_time`](#humanize-time)
+- **The language**: [`operators`](#operators), [`{ ... }`](#closures), [`if`](#if), [`while`](#while), [`error`](#error), [`help`](#help)
 - **Settings**: [`fullscreen_programs`](#fullscreen-programs), [`history_mode`](#history-mode), [`pty_output_limit`](#pty-output-limit), [`finished_jobs_limit`](#finished-jobs-limit), [`source_config`](#source-config), [`reset_config`](#reset-config)
 - **Interactive TUI**: [`history`](#history), [`history_delete`](#history-delete), [`history_clear`](#history-clear), [`wrap`](#wrap)
 - **[Keys in the interactive TUI](#keys-in-the-interactive-tui)**
@@ -459,10 +459,10 @@ Working with Lists, Tables and Records through |.
 ### where
 
 ```
-... | where { |row| cond }
+... | where { |row| cond }  or  ... | where { cond using _ }
 ```
 
-Filters a Table/List by a boolean expression evaluated per row. where/select/etc. are plain functions, not keywords — the '{ |row| ... }' form is pipe-position sugar for a single-argument call; a named closure needs explicit parens, e.g. where(pred).
+Filters a Table/List by a boolean expression evaluated per row (see { ... } for _). where/select/etc. are plain functions, not keywords — the '{ |row| ... }' form is pipe-position sugar for a single-argument call; a named closure needs explicit parens, e.g. where(pred).
 
 <a id="select"></a>
 ### select
@@ -690,9 +690,18 @@ from_json(str)
 Parses a JSON String into kyu values.
 
 
-## Strings and conversion
+## Printing, strings and conversion
 
-Text, patterns, numbers and times.
+Printing lines, and text, patterns, numbers and times.
+
+<a id="echo"></a>
+### echo
+
+```
+echo(args...)  or  ... | echo
+```
+
+Prints its arguments as one line, separated by spaces: echo("total:", n). Strings are printed without quotes, a %cmd's output as its text, anything else as the prompt shows it; echo() prints an empty line. Like every kyu function it needs parentheses: echo "hi", the way a shell spells it, is a parse error that shows the right form. It prints as it runs, so it works in scripts, loops and each blocks, and returns null. In a background job it writes to the job's stdout; in hosts_run, to that host's output column.
 
 <a id="format"></a>
 ### format
@@ -911,7 +920,27 @@ humanize_time(epoch_seconds)
 Renders stat/ls's raw mtime/atime as a short relative phrase ("5 minutes ago", "in 3 hours") against the current time.
 
 
-## Control flow and errors
+## The language
+
+Operators, blocks, control flow and errors.
+
+<a id="operators"></a>
+### operators
+
+```
+a + b  a == b  a && b  !a  a ?? b  x?  ...
+```
+
+Arithmetic: + - * / % (/ between Ints is whole-number division). + also joins Strings, Lists and Paths (/n + "x" is /n/x). Comparison: == != &lt; > &lt;= >=. Logic: && || ! — they short-circuit and always give true or false; only false, null and an error value count as false (0, "" and [] are true). a ?? b is a, unless a is null or an error value, then b (evaluated only then): to_int(s) ?? 0, capture(line, re) ?? [], xs | first ?? "none". A hard error in a (an undefined name, a missing field) isn't caught. x? returns early from the enclosing block or function with x when x is an error, and is x otherwise. | pipes a value into a function as its last argument. Precedence, loosest first: ??, |, ||, &&, == !=, &lt; > &lt;= >=, + -, * / %, then ! and postfix . () ?.
+
+<a id="closures"></a>
+### { ... }
+
+```
+{ |a, b = 1| body }  or  { body using _ }
+```
+
+A closure: a function written inline, most often handed to where, each, sort_by or select. |params| names its parameters (a default makes one optional; defaults must come last). A block with no |params| that is called with one argument gets it as _, so where { _.size > 0 } is where { |f| f.size > 0 }. In a nested block, _ is the innermost block's own; name a parameter to reach an outer one: where { |r| r.items | any { _ > r.min } }. Its value is its last expression. Called with no arguments, it sees the variables around it, including any _.
 
 <a id="if"></a>
 ### if

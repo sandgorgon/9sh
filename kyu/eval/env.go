@@ -54,6 +54,7 @@ type Env struct {
 	fullscreenHandler  FullscreenHandlerFunc        // process-wide, guarded by root().mu; see SetFullscreenHandler
 	attachHandler      AttachHandlerFunc            // process-wide, guarded by root().mu; see SetAttachHandler
 	externalOutputSink ExternalOutputSinkFunc       // process-wide, guarded by root().mu; see SetExternalOutputSink
+	outputSink         OutputSinkFunc               // process-wide, guarded by root().mu; see SetOutputSink (echo.go)
 	sourceConfig       SourceConfigFunc             // process-wide, guarded by root().mu; see SetSourceConfig
 	historyAccess      *HistoryAccess               // process-wide, guarded by root().mu; see SetHistoryAccess
 	wrapAccess         *WrapAccess                  // process-wide, guarded by root().mu; see SetWrapAccess

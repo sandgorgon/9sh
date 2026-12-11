@@ -1704,3 +1704,27 @@ func TestExitAndQuitLeaveTheTUI(t *testing.T) {
 		}
 	}
 }
+
+// TestEchoGoesToTheTranscript: echo's lines are shown in order with the
+// rest of the evaluation, an empty echo is a blank line, nothing is
+// written to the real stdout behind the renderer's back, and the sink
+// is cleared afterwards.
+func TestEchoGoesToTheTranscript(t *testing.T) {
+	w := newTestReplWidget(t)
+	before := len(w.lines)
+	res := w.evaluate("echo(\"one\")\necho()\necho(\"two\", 2)\n\"value\"")
+	var got []string
+	for _, ln := range res.lines {
+		got = append(got, ln.text)
+	}
+	if want := []string{"one", "", "two 2", "value"}; strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Fatalf("lines = %q, want %q", got, want)
+	}
+	if w.env.OutputSink() != nil {
+		t.Fatal("the output sink is still set after evaluate")
+	}
+	w.applyEvalResult(res)
+	if len(w.lines) <= before {
+		t.Fatal("nothing reached the transcript")
+	}
+}

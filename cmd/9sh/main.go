@@ -84,7 +84,7 @@ func run() int {
 	})
 
 	if *showVersion {
-		fmt.Println("9sh " + version)
+		fmt.Println("9sh " + versionString())
 		return 0
 	}
 	if *showFingerprint {

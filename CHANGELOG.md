@@ -8,6 +8,14 @@ once a first tagged release is cut.
 
 ## [Unreleased]
 
+## [0.26.1] - 2026-12-11
+
+### Changed
+
+- Requires tui v0.20.0. Its new way for an app to own every color is
+  opt-in, and 9sh doesn't use it: the TUI keeps your terminal's own
+  text and background colors, as before.
+
 ## [0.26.0] - 2026-12-11
 
 ### Changed

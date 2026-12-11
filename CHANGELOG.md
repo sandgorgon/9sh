@@ -8,6 +8,8 @@ once a first tagged release is cut.
 
 ## [Unreleased]
 
+## [0.23.0] - 2026-12-10
+
 ### Added
 
 - `-c PROGRAM [ARGS...]` runs a kyu program given on the command line

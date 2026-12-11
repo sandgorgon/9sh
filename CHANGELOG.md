@@ -8,6 +8,15 @@ once a first tagged release is cut.
 
 ## [Unreleased]
 
+### Added
+
+- `-c PROGRAM [ARGS...]` runs a kyu program given on the command line
+  instead of in a script file, with the same startup (config, dotfiles,
+  binds), `args`, `exit()` and exit status as a script. It cannot be
+  combined with `-repl` or `-serve`. For example,
+  `9sh -c 'cp(/local/a.txt, /n/ram/a.txt)?'` copies a file into a bound
+  server from another shell; the trailing `?` makes a failed copy exit 1.
+
 ## [0.22.2] - 2026-12-05
 
 ### Changed

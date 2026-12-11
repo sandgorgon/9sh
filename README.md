@@ -84,6 +84,7 @@ and `attach()`, host paths).
 |---|---|
 | *(none)* | The interactive TUI in a terminal; a plain REPL when stdin isn't one |
 | `SCRIPT [ARGS...]` | Run a kyu script; `ARGS` are its `args` |
+| `-c PROGRAM [ARGS...]` | Run the kyu program given on the command line, like a script file; `ARGS` are its `args` |
 | `-repl` | The plain line-based REPL, even in a terminal |
 | `-listen HOST:PORT` | Serve this namespace to authorized peers over mutual TLS (see [Remote hosts](#remote-hosts)) |
 | `-listen-root PATH` | With `-listen`: serve only `PATH`, as the peer's `/` |
@@ -92,6 +93,17 @@ and `attach()`, host paths).
 | `-serve` | No prompt: start up as usual, then only serve on `-listen`/`-listen-unix`, logging to stderr, until SIGINT/SIGTERM |
 | `-fingerprint` | Print this install's identity fingerprint, for a host's `authorized-peers` |
 | `-version` | Print the version |
+
+`-c` makes one-off namespace work easy from another shell or a cron
+job, using the same config, dotfiles and binds as the prompt:
+
+```
+9sh -c 'cp(/local/report.pdf, /n/ram/report.pdf)?'
+```
+
+As in a script file, a builtin that fails returns an error value and
+the program carries on, so it still exits 0. End a call with `?` to stop
+there with exit status 1 instead.
 
 What follows covers each feature in depth, organized by area so you
 can jump to what you need instead of reading it as one wall of text:

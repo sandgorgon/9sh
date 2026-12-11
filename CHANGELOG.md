@@ -8,6 +8,8 @@ once a first tagged release is cut.
 
 ## [Unreleased]
 
+## [0.24.0] - 2026-12-10
+
 ### Changed
 
 - `dial()` asks remote servers for 9P2000.u (falling back to 9P2000

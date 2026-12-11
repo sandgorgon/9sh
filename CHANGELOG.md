@@ -8,6 +8,8 @@ once a first tagged release is cut.
 
 ## [Unreleased]
 
+## [0.24.3] - 2026-12-11
+
 ### Changed
 
 - Requires 9p v0.12.2. A `dial()`ed server's error for a name deep in

@@ -8,6 +8,20 @@ once a first tagged release is cut.
 
 ## [Unreleased]
 
+### Changed
+
+- `-listen-unix` and `remote.ListenUnix` use 9p's shared `listen`
+  package (also used by 9ramfs) instead of their own copy of the same
+  code: the socket is still `0600`, peers are still checked against
+  this user with `SO_PEERCRED` on Linux, and a stale socket is still
+  replaced. Error messages about the socket now start with `listen:`.
+
+### Fixed
+
+- `-listen-unix` on a path that exists but is not a socket (a regular
+  file, say) removed that file and listened in its place. It is now
+  left alone and reported as an error.
+
 ## [0.24.0] - 2026-12-10
 
 ### Changed

@@ -27,17 +27,16 @@ import (
 	"bufio"
 	"context"
 	"crypto/tls"
-	"errors"
 	"fmt"
 	"io"
 	"net"
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 
 	auth "github.com/sandgorgon/9auth"
 	"github.com/sandgorgon/9p/client"
+	unixlisten "github.com/sandgorgon/9p/listen"
 	"github.com/sandgorgon/9p/server"
 
 	"github.com/sandgorgon/9p/ns"
@@ -138,22 +137,6 @@ func unixSocketPath(addr string) (path string, ok bool) {
 	return "", false
 }
 
-// maxUnixSocketPathLen is the largest usable AF_UNIX path on Linux:
-// sockaddr_un.sun_path is a fixed 108-byte buffer holding a
-// null-terminated C string, so one byte is reserved for the trailing NUL.
-// Dialing or listening on a longer path fails at the syscall layer with a
-// bare "invalid argument" and no hint why (hit for real verifying #3, with
-// a scratchpad path a few bytes over) — checking up front turns that into
-// an actionable error instead.
-const maxUnixSocketPathLen = 107
-
-func checkUnixSocketPathLen(path string) error {
-	if len(path) > maxUnixSocketPathLen {
-		return fmt.Errorf("remote: socket path %q is %d bytes, over the %d-byte Unix-domain-socket limit (sockaddr_un.sun_path) — use a shorter path, e.g. under $XDG_RUNTIME_DIR", path, len(path), maxUnixSocketPathLen)
-	}
-	return nil
-}
-
 // dialUnix connects to a local Unix-domain-socket 9P server at path with
 // no TLS handshake and no 9auth identity involved: the socket's own file
 // permissions are already the trust boundary, the same category dirfs's
@@ -164,7 +147,7 @@ func checkUnixSocketPathLen(path string) error {
 // single-machine 9P server has no reason to open a TCP port or link 9auth
 // at all.
 func dialUnix(ctx context.Context, path string) (*Conn, error) {
-	if err := checkUnixSocketPathLen(path); err != nil {
+	if err := unixlisten.CheckUnixPath(path); err != nil {
 		return nil, err
 	}
 	var d net.Dialer
@@ -317,37 +300,22 @@ func AuthorizedPeersPath() (string, error) {
 // breaking the tier model's "everything bound behaves uniformly"
 // invariant.
 //
-// Two things make "same-UID" a correctly-enforced boundary rather than an
-// accidental one, since net.Listen("unix", ...) alone gives neither: the
-// socket file is explicitly chmod'd 0600 after bind on every platform
-// (its mode otherwise depends on the caller's ambient umask, not a fixed
-// value), and on Linux every accepted connection is additionally checked
-// via SO_PEERCRED against os.Getuid() (peercred_linux.go), rejected
-// (never surfaced as a fatal Accept error) on any mismatch —
-// belt-and-suspenders beyond the filesystem permission check, and a real
-// identity to reject on even without a 9auth handshake. There's no
-// portable stdlib equivalent to SO_PEERCRED, so elsewhere (darwin, ...)
-// this second check is a no-op and the 0600 permission check alone is
-// the boundary (peercred_other.go) — the same trust level every other
-// platform-agnostic local bind (dirfs's /local, for one) already relies
-// on throughout this codebase.
+// The listener is 9p's listen.Unix, shared with 9ramfs: the socket file
+// is chmod'd 0600 (its mode would otherwise follow the umask), and on
+// Linux every accepted connection's peer uid is checked with SO_PEERCRED
+// against os.Getuid(), a mismatch being closed rather than surfaced as
+// a fatal Accept error. Elsewhere there is no standard-library
+// SO_PEERCRED, so the 0600 mode alone is the boundary, the same trust
+// level a local-directory bind (dirfs's /local) relies on. A stale
+// socket left by an earlier, uncleanly-exited 9sh is removed; a live
+// listener, or a path that exists but is not a socket, is an error.
 //
 // Serving continues until ctx is canceled or the listener is otherwise
 // closed.
 func ListenUnix(ctx context.Context, path string, fs server.FileSystem) (net.Listener, error) {
-	if err := checkUnixSocketPathLen(path); err != nil {
-		return nil, err
-	}
-	if err := removeStaleSocket(path); err != nil {
-		return nil, err
-	}
-	l, err := net.Listen("unix", path)
+	l, err := unixlisten.Unix(path)
 	if err != nil {
-		return nil, fmt.Errorf("remote: listen %s: %w", path, err)
-	}
-	if err := os.Chmod(path, 0o600); err != nil {
-		l.Close()
-		return nil, fmt.Errorf("remote: chmod %s: %w", path, err)
+		return nil, err
 	}
 
 	srv := &server.Server{FS: ns.Unstamped(fs)}
@@ -355,67 +323,8 @@ func ListenUnix(ctx context.Context, path string, fs server.FileSystem) (net.Lis
 		<-ctx.Done()
 		l.Close()
 	}()
-	go srv.Serve(&peerCredListener{Listener: l})
+	go srv.Serve(l)
 	return l, nil
-}
-
-// removeStaleSocket clears a leftover socket file from an earlier,
-// uncleanly-exited ListenUnix so this one can rebind the same path — the
-// same recovery dockerd and most other Unix-socket servers perform.
-// Dialing first (rather than unconditionally unlinking) distinguishes
-// "nothing here," "a dead socket file," and "a live peer already
-// listening": only the dead-socket case is safe to remove automatically.
-// Anything ambiguous (permission denied, path exists but isn't a socket,
-// ...) is surfaced instead of guessed at, since guessing wrong either
-// clobbers a live peer's socket or silently hands this call a
-// non-functional path.
-func removeStaleSocket(path string) error {
-	conn, err := net.Dial("unix", path)
-	if err == nil {
-		conn.Close()
-		return fmt.Errorf("remote: %s: address already in use (another process is listening)", path)
-	}
-	switch {
-	case errors.Is(err, syscall.ENOENT):
-		return nil
-	case errors.Is(err, syscall.ECONNREFUSED):
-		if rmErr := os.Remove(path); rmErr != nil && !os.IsNotExist(rmErr) {
-			return fmt.Errorf("remote: removing stale socket %s: %w", path, rmErr)
-		}
-		return nil
-	default:
-		return fmt.Errorf("remote: checking existing socket %s: %w", path, err)
-	}
-}
-
-// peerCredListener wraps a Unix-socket net.Listener so only connections
-// from this process's own UID are ever handed to server.Server — see
-// ListenUnix's doc comment. A rejected connection is closed and the
-// accept loop continues; it's never surfaced as an Accept error, which
-// would otherwise (per server.Server.Serve's contract) tear down the
-// whole listener over a single unwelcome connection attempt.
-type peerCredListener struct {
-	net.Listener
-}
-
-func (l *peerCredListener) Accept() (net.Conn, error) {
-	for {
-		c, err := l.Listener.Accept()
-		if err != nil {
-			return nil, err
-		}
-		uc, ok := c.(*net.UnixConn)
-		if !ok {
-			c.Close() // shouldn't happen: this listener only ever accepts unix connections
-			continue
-		}
-		uid, err := peerUID(uc)
-		if err != nil || uid != uint32(os.Getuid()) {
-			c.Close()
-			continue
-		}
-		return c, nil
-	}
 }
 
 // Listen starts serving fs over mutual TLS on addr: only peers listed in

@@ -430,7 +430,7 @@ Removes a kyu variable binding by String name. Reports whether one existed; refu
 getenv(name)
 ```
 
-Reads a real file under /env — Plan 9's own convention: environment variables are namespace files, not hidden shell state.
+Reads a real file under /env — Plan 9's own convention: environment variables are namespace files, not hidden shell state. A set variable is its value ("" when set to empty); an unset one is null, so getenv("EDITOR") ?? "vi" defaults only when it's unset, and if getenv("X") { ... } asks whether X is set. If /env can't be read, it's an error value rather than a silent "".
 
 <a id="setenv"></a>
 ### setenv

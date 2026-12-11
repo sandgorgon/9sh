@@ -10,7 +10,10 @@ round_trip := getenv("NINESH_EXAMPLE")
 
 env_listing := ls("/env/*") | count
 unsetenv("NINESH_EXAMPLE")
+# An unset variable is null (one set to "" is ""), so ?? gives it a
+# default.
 still_there := getenv("NINESH_EXAMPLE")
+editor := getenv("NINESH_EXAMPLE") ?? "vi"
 
 # vars() lists your own := -defined kyu variables as a Table (name,
 # kind, value) -- unlike /env, there's no glob()-able equivalent;
@@ -26,10 +29,11 @@ unset("another_one")
 still_bound := vars() | any { |v| v.name == "another_one" }
 
 format(
-    "round-tripped env var: \"{}\"; {} vars visible under /env; after unsetenv, getenv returns: {}; {} kyu vars are Path-typed; kyu vars in scope: {}; 'another_one' still bound after unset: {}",
+    "round-tripped env var: \"{}\"; {} vars visible under /env; after unsetenv, getenv returns {} and ?? gives {}; {} kyu vars are Path-typed; kyu vars in scope: {}; 'another_one' still bound after unset: {}",
     round_trip,
     env_listing,
     still_there,
+    editor,
     path_vars,
     my_vars | each { |v| v.name },
     still_bound,

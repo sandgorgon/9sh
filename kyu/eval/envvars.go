@@ -2,11 +2,14 @@ package eval
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 
 	p9 "github.com/sandgorgon/9p"
 
 	"github.com/sandgorgon/9p/ns"
+	"github.com/sandgorgon/9p/server"
 	"github.com/sandgorgon/9sh/kyu/value"
 )
 
@@ -82,10 +85,14 @@ func envSliceAt(ctx context.Context, namespace *ns.Namespace, dir []string) ([]s
 }
 
 // biGetenv implements `getenv(name)`. Like cd/checkout, it needs the
-// calling Env (for its namespace) — see NewGlobalEnv's registration. An
-// unset variable, or no /env at all, returns an empty string rather than
-// an error — matching a shell's own $UNSET habit, the least-surprising
-// default for something scripts will check casually.
+// calling Env (for its namespace) — see NewGlobalEnv's registration.
+// It tells the three cases apart, as /env itself does: a set variable is
+// its value (a String, "" when set to empty: an empty file); an unset
+// one is null (no file), so `getenv("PORT") ?? "564"` defaults only an
+// unset variable, like a shell's ${PORT-564}; and failing to read /env
+// at all is an error value, so it isn't mistaken for "unset" — `?`
+// stops on it, and `??` still falls back if that's what the script
+// wants.
 func biGetenv(env *Env, args []value.Value) (value.Value, error) {
 	if len(args) != 1 {
 		return nil, fmt.Errorf("getenv: expected 1 argument (a name), got %d", len(args))
@@ -96,23 +103,51 @@ func biGetenv(env *Env, args []value.Value) (value.Value, error) {
 	}
 	namespace := env.Namespace()
 	if namespace == nil {
-		return value.String(""), nil
+		return value.Null{}, nil
 	}
 	ctx := context.Background()
 	root, err := namespace.Attach(ctx, "9sh", "")
 	if err != nil {
-		return value.String(""), nil
+		return value.ErrorVal{Msg: fmt.Sprintf("getenv: %v", err)}, nil
 	}
 	f, err := openFile(ctx, root, p9.OREAD, "env", string(name))
 	if err != nil {
-		return value.String(""), nil
+		if envUnset(ctx, root, string(name), err) {
+			return value.Null{}, nil
+		}
+		return value.ErrorVal{Msg: fmt.Sprintf("getenv: %v", err)}, nil
 	}
 	defer f.Close()
 	b, err := readAllFile(ctx, f)
 	if err != nil {
-		return value.String(""), nil
+		return value.ErrorVal{Msg: fmt.Sprintf("getenv: %v", err)}, nil
 	}
 	return value.String(b), nil
+}
+
+// envUnset reports whether err, from opening /env/name, means the
+// variable isn't set (rather than that /env couldn't be read). Most
+// servers say so with an error matching fs.ErrNotExist; a plain 9P2000
+// server's errors are only text, so failing that, a name missing from
+// /env's listing (or no /env at all) counts as unset too.
+func envUnset(ctx context.Context, root server.File, name string, err error) bool {
+	if errors.Is(err, fs.ErrNotExist) {
+		return true
+	}
+	dir, werr := walkAll(ctx, root, []string{"env"})
+	if werr != nil {
+		return errors.Is(werr, fs.ErrNotExist)
+	}
+	entries, rerr := ns.ReadDirEntries(ctx, dir)
+	if rerr != nil {
+		return false
+	}
+	for _, ent := range entries {
+		if ent.Name == name {
+			return false
+		}
+	}
+	return true
 }
 
 // biSetenv implements `setenv(name, value)`: writes (creating if absent,

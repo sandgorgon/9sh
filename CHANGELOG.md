@@ -8,6 +8,23 @@ once a first tagged release is cut.
 
 ## [Unreleased]
 
+### Changed
+
+- **`getenv` of an unset variable is null, not `""`.** `getenv` now
+  tells apart the three cases `/env` already distinguishes: a variable
+  set to a value (that string), set to empty (`""`, an empty file) and
+  unset (null, no file). So `getenv("EDITOR") ?? "vi"` defaults only
+  an unset variable, like a shell's `${EDITOR-vi}`, and
+  `if getenv("X") { ... }` asks whether X is set (it was always true
+  before, since `""` is true). Failing to read `/env` at all is now an
+  error value instead of a silent `""`, so `?` stops on it.
+
+  **This can break a script:** one that tests `getenv(x) == ""` to mean
+  "unset" no longer matches, and `"port " + getenv("PORT")` is now an
+  error for an unset `PORT` instead of `"port "`. Write
+  `getenv(x) ?? ""` to get the old value. Programs started with `%cmd`
+  see the same environment as before.
+
 ## [0.25.0] - 2026-12-11
 
 ### Added

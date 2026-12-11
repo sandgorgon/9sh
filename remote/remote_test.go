@@ -3,7 +3,6 @@ package remote
 import (
 	"bytes"
 	"context"
-	"fmt"
 	"io"
 	"net"
 	"os"
@@ -16,6 +15,7 @@ import (
 	p9 "github.com/sandgorgon/9p"
 	"github.com/sandgorgon/9p/examples/dirfs"
 	"github.com/sandgorgon/9p/examples/memfs"
+	unixlisten "github.com/sandgorgon/9p/listen"
 	"github.com/sandgorgon/9p/server"
 
 	"github.com/sandgorgon/9p/ns"
@@ -476,30 +476,21 @@ func TestDialUnixSchemePrefix(t *testing.T) {
 	conn.Close()
 }
 
-// TestCheckUnixSocketPathLenRejectsOverlongPath checks the actionable
-// error added after a deeply-nested scratchpad path produced a bare
-// "connect: invalid argument" during #3's hands-on verification, with no
-// indication the real cause was sockaddr_un.sun_path's 108-byte limit.
-func TestCheckUnixSocketPathLenRejectsOverlongPath(t *testing.T) {
-	ok := strings.Repeat("a", maxUnixSocketPathLen)
-	if err := checkUnixSocketPathLen(ok); err != nil {
-		t.Fatalf("path at the limit (%d bytes) should be accepted: %v", len(ok), err)
-	}
-
-	tooLong := ok + "a"
-	err := checkUnixSocketPathLen(tooLong)
-	if err == nil {
-		t.Fatalf("expected a path one byte over the limit (%d bytes) to be rejected", len(tooLong))
-	}
-	if !strings.Contains(err.Error(), "108") && !strings.Contains(err.Error(), "sockaddr_un") {
-		t.Fatalf("expected the error to explain the sockaddr_un limit, got: %v", err)
-	}
-
-	if _, err := dialUnix(context.Background(), tooLong); err == nil {
-		t.Fatal("expected dialUnix to reject an overlong path before ever touching the syscall layer")
-	}
-	if _, err := ListenUnix(context.Background(), tooLong, memfs.New()); err == nil {
-		t.Fatal("expected ListenUnix to reject an overlong path before ever touching the syscall layer")
+// TestUnixSocketPathLenRejectsOverlongPath checks the actionable error
+// added after a deeply-nested scratchpad path produced a bare "connect:
+// invalid argument" during #3's hands-on verification, with no indication
+// the real cause was sockaddr_un.sun_path's 108-byte limit. The check
+// itself is 9p's listen.CheckUnixPath; this pins that both directions use
+// it before touching the syscall layer.
+func TestUnixSocketPathLenRejectsOverlongPath(t *testing.T) {
+	tooLong := "/" + strings.Repeat("a", unixlisten.MaxUnixPathLen)
+	for name, err := range map[string]error{
+		"dialUnix":   func() error { _, err := dialUnix(context.Background(), tooLong); return err }(),
+		"ListenUnix": func() error { _, err := ListenUnix(context.Background(), tooLong, memfs.New()); return err }(),
+	} {
+		if err == nil || !strings.Contains(err.Error(), "Unix socket limit") {
+			t.Errorf("%s with a %d-byte path: got %v, want the socket path limit error", name, len(tooLong), err)
+		}
 	}
 }
 
@@ -575,54 +566,6 @@ func TestListenUnixEndToEnd(t *testing.T) {
 	}
 }
 
-// TestPeerUIDMatchesSelf sanity-checks the SO_PEERCRED plumbing directly:
-// a same-process loopback connection over a Unix socket should report the
-// running process's own UID. (A genuine cross-UID rejection can't be
-// exercised in-process — it needs a second real user — so this is the
-// closest unit-level check available; TestListenUnixEndToEnd covers the
-// same-UID accept path end to end.)
-func TestPeerUIDMatchesSelf(t *testing.T) {
-	sockPath := filepath.Join(t.TempDir(), "peercred.sock")
-	l, err := net.Listen("unix", sockPath)
-	if err != nil {
-		t.Fatalf("listen: %v", err)
-	}
-	defer l.Close()
-
-	var serverUID uint32
-	var serverErr error
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		c, err := l.Accept()
-		if err != nil {
-			serverErr = err
-			return
-		}
-		defer c.Close()
-		uc, ok := c.(*net.UnixConn)
-		if !ok {
-			serverErr = fmt.Errorf("accepted conn is %T, not *net.UnixConn", c)
-			return
-		}
-		serverUID, serverErr = peerUID(uc)
-	}()
-
-	c, err := net.Dial("unix", sockPath)
-	if err != nil {
-		t.Fatalf("dial: %v", err)
-	}
-	c.Close()
-	<-done
-
-	if serverErr != nil {
-		t.Fatalf("peerUID: %v", serverErr)
-	}
-	if want := uint32(os.Getuid()); serverUID != want {
-		t.Fatalf("peerUID = %d, want %d (os.Getuid())", serverUID, want)
-	}
-}
-
 // TestListenUnixRecoversStaleSocket checks removeStaleSocket's core
 // promise: a leftover socket file from an earlier, uncleanly-exited
 // ListenUnix (no live listener behind it) doesn't block rebinding the
@@ -661,6 +604,25 @@ func TestListenUnixRefusesWhenAlreadyListening(t *testing.T) {
 
 	if _, err := ListenUnix(ctx, sockPath, memfs.New()); err == nil {
 		t.Fatal("expected a second ListenUnix on the same live path to fail")
+	}
+}
+
+// TestListenUnixKeepsNonSocketFile checks that a path that exists but
+// is not a socket (a regular file, here) is reported, never removed as
+// if it were a stale socket.
+func TestListenUnixKeepsNonSocketFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "not-a-socket")
+	if err := os.WriteFile(path, []byte("keep me"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if l, err := ListenUnix(ctx, path, memfs.New()); err == nil {
+		l.Close()
+		t.Fatal("ListenUnix over a regular file succeeded, want an error")
+	}
+	if got, err := os.ReadFile(path); err != nil || string(got) != "keep me" {
+		t.Fatalf("regular file after ListenUnix = %q, %v; want it untouched", got, err)
 	}
 }
 

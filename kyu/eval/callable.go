@@ -14,6 +14,10 @@ type ClosureVal struct {
 	Env  *Env
 }
 
+// implicitParam is the name a parameterless block's one argument is
+// bound to; see callClosure.
+const implicitParam = "_"
+
 func (*ClosureVal) Kind() string   { return "function" }
 func (*ClosureVal) String() string { return "<closure>" }
 
@@ -109,8 +113,21 @@ func callClosure(c *ClosureVal, args []value.Value) (value.Value, error) {
 		root.mu.Unlock()
 	}()
 
+	// A block with no |params| that is given exactly one argument gets
+	// it as _: `where { _.size > 0 }` for `where { |f| f.size > 0 }`.
+	// Every such call was an arity error before, so this changes no
+	// working program.
+	if len(c.Node.Params) == 0 && len(args) == 1 {
+		child := NewEnv(c.Env)
+		child.Define(implicitParam, args[0])
+		return evalBlock(c.Node.Body, child)
+	}
+
 	min, max := c.minArity(), c.maxArity()
 	if len(args) < min || len(args) > max {
+		if len(c.Node.Params) == 0 {
+			return nil, fmt.Errorf("closure expects 0 arguments, or 1 as _, got %d (name them: { |a, b| ... })", len(args))
+		}
 		if min == max {
 			return nil, fmt.Errorf("closure expects %d argument(s), got %d", max, len(args))
 		}

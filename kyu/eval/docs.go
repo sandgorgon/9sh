@@ -138,7 +138,7 @@ var builtinDocs = []BuiltinDoc{
 		"Builds an ErrorVal directly — falsy, flows through a pipeline as an ordinary value; a trailing ? promotes it to a hard abort."},
 
 	// Data pipeline
-	{"where", `... | where { |row| cond }`, "Filters a Table/List by a boolean expression evaluated per row. where/select/etc. are plain functions, not keywords — the '{ |row| ... }' form is pipe-position sugar for a single-argument call; a named closure needs explicit parens, e.g. where(pred)."},
+	{"where", `... | where { |row| cond }  or  ... | where { cond using _ }`, "Filters a Table/List by a boolean expression evaluated per row (see { ... } for _). where/select/etc. are plain functions, not keywords — the '{ |row| ... }' form is pipe-position sugar for a single-argument call; a named closure needs explicit parens, e.g. where(pred)."},
 	{"select", `... | select("field1", "field2", ...)`, "Projects a Table down to just the named fields (String field-name arguments, not barewords)."},
 	{"get_field", `record | get_field("name")  or  get_field("name", record)`, "The dynamic counterpart to record.field: reads one field by a runtime String name instead of a literal identifier. Same semantics as record.field otherwise (a missing field is a hard error, a live-backed field is read fresh). Composes with each for a list of property names: [\"a\", \"b\"] | each { |p| get_field(p, record) }."},
 	{"range", `range(stop)  or  range(start, stop [, step])`, "A List of Ints, half-open like slicing: range(3) is [0, 1, 2]. A negative step counts down; a zero step or more than a million elements is an error."},
@@ -174,6 +174,8 @@ var builtinDocs = []BuiltinDoc{
 	{"replace", `replace(old, new, str)`, "All occurrences of old replaced with new."},
 	{"contains", `contains(sub, str)  or  contains(elem, list)`, "True if str contains substring sub, or if list has an element equal to elem."},
 	{"join", `list | join(sep)`, "Joins a List's elements into one String with sep between them. (Not join_path — that builds a Path from a base plus segments.)"},
+	{"echo", `echo arg1 arg2 ...  or  echo(args...)  or  ... | echo`,
+		`Prints its arguments as one line, separated by spaces: echo "total:" n. Strings are printed without quotes, a %cmd's output as its text, anything else as the prompt shows it. Unlike other functions it needs no parentheses: its arguments are space-separated operands to the end of the statement (a name, a literal, r.field, f(x)); group anything with an operator, echo ("n = " + to_str(n)), or a %cmd, echo (%date). A bare echo prints an empty line. It prints as it runs, so it works in scripts, loops and each blocks, and returns null. In a background job it writes to the job's stdout; in hosts_run, to that host's output column.`},
 	{"format", `format(tmpl, ...args)`, `Positional "{}" interpolation — the placeholder count must exactly match the argument count.`},
 	{"len", "len(str_or_list)", "Rune count for a String, element count for a List/Table — count's sibling for strings."},
 	{"repeat", `repeat(n, str)`, "str tiled n times, e.g. repeat(5, \"-\") for a separator line."},
@@ -190,6 +192,10 @@ var builtinDocs = []BuiltinDoc{
 	{"round", `round(places, number)`, `Rounds to places decimal digits, half-away-from-zero; always returns a Float. For turning a number into a String with that precision, pipe into format: number | round(2) | format("{}").`},
 
 	// Control flow / syntax
+	{"{ ... }", "{ |a, b = 1| body }  or  { body using _ }",
+		`A closure: a function written inline, most often handed to where, each, sort_by or select. |params| names its parameters (a default makes one optional; defaults must come last). A block with no |params| that is called with one argument gets it as _, so where { _.size > 0 } is where { |f| f.size > 0 }. In a nested block, _ is the innermost block's own; name a parameter to reach an outer one: where { |r| r.items | any { _ > r.min } }. Its value is its last expression. Called with no arguments, it sees the variables around it, including any _.`},
+	{"operators", "a + b  a == b  a && b  !a  x?  ...",
+		`Arithmetic: + - * / % (/ between Ints is whole-number division). + also joins Strings, Lists and Paths (/n + "x" is /n/x). Comparison: == != < > <= >=. Logic: && || ! — they short-circuit and always give true or false; only false, null and an error value count as false (0, "" and [] are true). x? returns early from the enclosing block or function with x when x is an error, and is x otherwise. | pipes a value into a function as its last argument. Precedence, loosest first: |, ||, &&, == !=, < > <= >=, + -, * / %, then ! and postfix . () ?.`},
 	{"while", "while cond { ... }", "kyu's only loop construct, with break/continue. A self-referencing closure also works for recursion."},
 	{"if", "if cond { ... } [else { ... }]", "A block's last expression is its value — what prints at the REPL."},
 	{"help", `help()  or  help(name)`,

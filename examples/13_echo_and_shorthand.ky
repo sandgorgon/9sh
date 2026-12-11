@@ -1,0 +1,25 @@
+# echo, and _ for a block's one argument.
+#
+# A script prints only its last value -- except what it echoes, which
+# is printed as it runs. echo takes its arguments like a shell command:
+# space-separated, no parentheses, joined by one space.
+
+echo "Counting files by size..."
+
+sizes := [{name: "a.go", size: 13}, {name: "b.go", size: 2}, {name: "notes", size: 0}]
+
+# A block with no |params| gets its one argument as _ :
+# where { _.size > 0 } is where { |f| f.size > 0 }.
+nonempty := sizes | where { _.size > 0 }
+nonempty | each { echo " " _.name "is" _.size "bytes" }
+
+# Group anything with an operator (or a %cmd) in parentheses.
+echo ("total: " + to_str(sizes | each { _.size } | sum) + " bytes")
+
+# Inside a nested block, _ is the inner block's. Name a parameter to
+# reach the outer one.
+groups := [[1, 2], [3, 4, 5]]
+counts := groups | each { |g| g | where { _ > 1 } | count }
+
+# echo returns null, so the script's last value is what it prints last.
+format("{} of {} files are non-empty; numbers above 1 per group: {}", nonempty | count, sizes | count, counts)

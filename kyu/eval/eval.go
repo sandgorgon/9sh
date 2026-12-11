@@ -107,6 +107,11 @@ func NewGlobalEnv(namespace *ns.Namespace) *Env {
 	// cat/cp need the calling Env's namespace — same closure-capture
 	// shape as glob/checkout above. See cat.go's biCat, cp.go's biCp doc
 	// comments.
+	// echo writes to the calling Env's output sink — same closure-capture
+	// shape as cat below. See echo.go's biEcho doc comment.
+	env.Define("echo", &Builtin{Name: "echo", Fn: func(args []value.Value) (value.Value, error) {
+		return biEcho(env, args)
+	}})
 	env.Define("cat", &Builtin{Name: "cat", Fn: func(args []value.Value) (value.Value, error) {
 		return biCat(env, args)
 	}})

@@ -406,6 +406,9 @@ func evalBackgroundInproc(expr ast.Expr, env *Env) (value.Value, error) {
 		// Ctl("kill") calling ctx's cancel function directly, never
 		// through Env -- see SetCancelContext's own doc comment.
 		jobEnv.SetCancelContext(ctx, nil)
+		// echo in a background job writes to the job's own stdout
+		// (/jobs/N/stdout), not the screen it was started from.
+		freshRoot.SetOutputSink(func(p []byte) { stdout.Write(p) })
 		var result value.Value
 		var err error
 		if closureLit, ok := expr.(*ast.Closure); ok {

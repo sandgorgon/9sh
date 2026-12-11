@@ -256,11 +256,17 @@ func runOnHost(base *Env, block *ClosureVal, t hostTarget) value.Value {
 	hostEnv := NewEnv(base)
 	hostEnv.jobRoot = jobRoot
 	base.SetLastExitCode(nil)
-	var callArgs []value.Value
-	if len(block.Node.Params) == 1 {
-		callArgs = []value.Value{value.String(t.label)}
-	}
+	// The host goes to the block's one parameter, or to _ in a block
+	// with none (see callClosure).
+	callArgs := []value.Value{value.String(t.label)}
+	// What the block echoes belongs to this host's row, not the screen,
+	// where several hosts' lines would interleave. base's root is this
+	// host's own in parallel, and the caller's (restored after) in turn.
+	var echoed strings.Builder
+	prevSink := base.OutputSink()
+	base.SetOutputSink(func(p []byte) { echoed.Write(p) })
 	result, err := callClosure(&ClosureVal{Node: block.Node, Env: hostEnv}, callArgs)
+	base.SetOutputSink(prevSink)
 	if err != nil {
 		return fail(err)
 	}
@@ -274,15 +280,15 @@ func runOnHost(base *Env, block *ClosureVal, t hostTarget) value.Value {
 		exitCode = value.Int(*code)
 		ok = *code == 0
 	}
-	output := ""
+	output := echoed.String()
 	switch v := result.(type) {
 	case value.Null:
 	case value.Bytes:
-		output = string(v)
+		output += string(v)
 	case value.String:
-		output = string(v)
+		output += string(v)
 	default:
-		output = v.String()
+		output += v.String()
 	}
 	row.Set("ok", value.Bool(ok))
 	row.Set("exit_code", exitCode)

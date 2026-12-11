@@ -4,7 +4,7 @@ New to 9sh? The [guide](../docs/guide.md) teaches it step by step; these
 scripts are for seeing one feature area at a time, and the
 [reference](../docs/reference.md) lists every builtin.
 
-Twelve runnable `.ky` scripts, one feature area each, verified against
+Thirteen runnable `.ky` scripts, one feature area each, verified against
 the real binary (not just written prose). Run any of them directly:
 
 ```
@@ -25,11 +25,13 @@ the real binary (not just written prose). Run any of them directly:
 | `10_regex_and_collections.ky` | `match`/`capture`/`replace_re`, `range`, `zip`, `keys`/`values` |
 | `11_pty_jobs_and_attach.ky` | `&pty`, `status.pty`, `ctl resize`, a `&pty` job's writable `stdin` field — plus, in a comment at the bottom (not run by the script, see below), how to try `attach(job)` yourself and detach with Enter `~.` |
 | `12_host_paths.ky` | `host_path()`: a namespace `Path` back to a real OS path `String`, through a `dir()` bind and a path-bind, and handed to a real `%cmd` |
+| `13_echo_and_shorthand.ky` | `echo` (printing as a script runs, command-style arguments, grouping), `_` for a block's one argument, nested blocks |
 
-## Important: script mode only prints the *last* expression
+## Important: script mode only prints the *last* expression (and what it echoes)
 
-`9sh script.ky` runs the whole file as one program and prints only the
-value of its final statement — every `bind`/`:=` before that still
+`9sh script.ky` runs the whole file as one program and prints, besides
+whatever it `echo`es along the way, only the value of its final
+statement — every `bind`/`:=` before that still
 happens, it's just silent (see README.md's "Startup sequence" and
 `kyu/eval/eval.go`'s `Eval`: "runs a full program and returns the
 value of its last statement"). That's why each script here ends with

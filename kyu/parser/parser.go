@@ -145,6 +145,11 @@ func (p *Parser) parseStmt() ast.Stmt {
 		val := p.parseValueExpr()
 		return &ast.AssignStmt{Tok: tok, Target: expr, Val: val}
 	}
+	// A statement that is just `echo` prints an empty line, as in any
+	// shell, rather than showing the builtin itself.
+	if id, ok := expr.(*ast.Ident); ok && id.Name == commandBuiltin {
+		expr = &ast.Call{Tok: id.Tok, Fn: id}
+	}
 	return &ast.ExprStmt{X: expr}
 }
 
@@ -347,6 +352,9 @@ func (p *Parser) parsePrefix() ast.Expr {
 		if p.isNativeProgram != nil && p.isNativeProgram(p.cur.Literal) {
 			return p.parseNativeCall()
 		}
+		if p.cur.Literal == commandBuiltin && startsCommandArg(p.peek.Kind) {
+			return p.parseCommandCall()
+		}
 		return p.parseIdentOrCall()
 	case token.INT:
 		return p.parseIntLit()
@@ -390,6 +398,48 @@ func (p *Parser) parsePrefix() ast.Expr {
 		p.errorf("unexpected token %s(%q)", p.cur.Kind, p.cur.Literal)
 		return nil
 	}
+}
+
+// commandBuiltin is the one builtin that can be called like a command,
+// with space-separated arguments and no parentheses: `echo "total:" n`
+// is `echo("total:", n)`. kyu's other functions need parentheses; echo
+// is the exception because printing a line is the most common thing a
+// script does, and every shell spells it this way.
+const commandBuiltin = "echo"
+
+// startsCommandArg reports whether a token after `echo` begins an
+// argument, making it a command-style call. Anything else (a newline,
+// '(', '|', '=', an operator) leaves echo the ordinary identifier, so
+// `echo(a, b)`, `x | echo` and `f := echo` keep their usual meaning.
+func startsCommandArg(k token.Kind) bool {
+	switch k {
+	case token.STRING, token.INT, token.FLOAT, token.DURATION, token.PATH,
+		token.IDENT, token.TRUE, token.FALSE, token.NULL,
+		token.LBRACKET, token.NOT:
+		return true
+	}
+	return false
+}
+
+// parseCommandCall parses `echo arg arg ...` into the same Call node
+// `echo(arg, arg, ...)` makes. Arguments are separated by spaces and
+// run to the end of the statement, as %cmd's do (see
+// endsExternalCallArgs), and each is one operand: a literal, a name, a
+// list, with any field access, call or '?' after it (`r.name`,
+// `upper(s)`), but no binary operator; group anything with one in
+// parentheses, `echo ("n = " + to_str(n))`. A %cmd must be grouped too,
+// `echo (%date)`: after a name, the lexer reads '%' as modulo.
+func (p *Parser) parseCommandCall() ast.Expr {
+	call := &ast.Call{Tok: p.cur, Fn: &ast.Ident{Tok: p.cur, Name: p.cur.Literal}}
+	for !endsExternalCallArgs(p.peek.Kind) {
+		p.next()
+		arg := p.parseExpr(MULTIPLICATIVE)
+		if arg == nil {
+			return nil
+		}
+		call.Args = append(call.Args, arg)
+	}
+	return call
 }
 
 func (p *Parser) parseIdentOrCall() ast.Expr {

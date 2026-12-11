@@ -37,10 +37,10 @@ var referenceSections = []struct {
 		[]string{"vars", "unset", "getenv", "setenv", "unsetenv"}},
 	{"Data pipelines", "Working with Lists, Tables and Records through |.",
 		[]string{"where", "select", "get_field", "sort_by", "group_by", "each", "take", "first", "last", "count", "skip", "reverse", "uniq", "flatten", "sum", "min", "max", "avg", "any", "all", "range", "zip", "keys", "values", "to_json", "from_json"}},
-	{"Strings and conversion", "Text, patterns, numbers and times.",
-		[]string{"format", "to_str", "to_int", "to_float", "round", "split", "trim", "replace", "contains", "join", "len", "repeat", "pad_left", "pad_right", "upper", "lower", "starts_with", "ends_with", "index_of", "match", "capture", "replace_re", "format_time", "humanize_time"}},
-	{"Control flow and errors", "",
-		[]string{"if", "while", "error", "help"}},
+	{"Printing, strings and conversion", "Printing lines, and text, patterns, numbers and times.",
+		[]string{"echo", "format", "to_str", "to_int", "to_float", "round", "split", "trim", "replace", "contains", "join", "len", "repeat", "pad_left", "pad_right", "upper", "lower", "starts_with", "ends_with", "index_of", "match", "capture", "replace_re", "format_time", "humanize_time"}},
+	{"The language", "Operators, blocks, control flow and errors.",
+		[]string{"operators", "{ ... }", "if", "while", "error", "help"}},
 	{"Settings", "Variables 9sh reads. Defaults live in ~/.config/9/config/config.ky; change them there, in a dotfile, or at the prompt.",
 		[]string{"fullscreen_programs", "history_mode", "pty_output_limit", "finished_jobs_limit", "source_config", "reset_config"}},
 	{"Interactive TUI", "Only in the TUI (run 9sh with no arguments in a terminal).",
@@ -57,6 +57,8 @@ func anchorFor(name string) string {
 		return "amp-pty"
 	case "@host":
 		return "at-host"
+	case "{ ... }":
+		return "closures"
 	}
 	return strings.ReplaceAll(name, "_", "-")
 }

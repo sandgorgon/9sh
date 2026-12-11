@@ -8,6 +8,14 @@ once a first tagged release is cut.
 
 ## [Unreleased]
 
+### Changed
+
+- Requires 9p v0.12.2. A `dial()`ed server's error for a name deep in
+  a path now says why the lookup failed (permission denied, say)
+  instead of always "not found", and passes through the namespace with
+  its errno. 9p's server, which serves 9sh's namespace, also no longer
+  moves a client's fid when a walk stops part-way.
+
 ## [0.24.2] - 2026-12-10
 
 ### Changed

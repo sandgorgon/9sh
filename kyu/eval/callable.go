@@ -47,6 +47,14 @@ type BuiltinFn func(args []value.Value) (value.Value, error)
 type Builtin struct {
 	Name string
 	Fn   BuiltinFn
+
+	// Stream, for a list function, is how it runs as a stage of a pipe;
+	// see streamFn.
+	Stream streamFn
+	// Source, for a function that produces a lot, is how it starts a
+	// pipe: args are all its arguments, and the result is a stream, or a
+	// value if there's nothing to stream (an error value).
+	Source func(p *pipeline, args []value.Value) (value.Value, error)
 }
 
 func (*Builtin) Kind() string     { return "function" }
@@ -92,6 +100,12 @@ const maxCallDepth = 10000
 // process regardless of whether anything ever tries to background or
 // kill it.
 func callClosure(c *ClosureVal, args []value.Value) (value.Value, error) {
+	return callClosureTo(c, args, nil)
+}
+
+// callClosureTo is callClosure with its body's last value going to out;
+// see evalTo.
+func callClosureTo(c *ClosureVal, args []value.Value, out Output) (value.Value, error) {
 	if ctx := c.Env.CancelContext(); ctx != nil {
 		select {
 		case <-ctx.Done():
@@ -120,7 +134,7 @@ func callClosure(c *ClosureVal, args []value.Value) (value.Value, error) {
 	if len(c.Node.Params) == 0 && len(args) == 1 {
 		child := NewEnv(c.Env)
 		child.Define(implicitParam, args[0])
-		return evalBlock(c.Node.Body, child)
+		return evalBlockTo(c.Node.Body, child, out)
 	}
 
 	min, max := c.minArity(), c.maxArity()
@@ -149,5 +163,5 @@ func callClosure(c *ClosureVal, args []value.Value) (value.Value, error) {
 		}
 		child.Define(p.Name, def)
 	}
-	return evalBlock(c.Node.Body, child)
+	return evalBlockTo(c.Node.Body, child, out)
 }

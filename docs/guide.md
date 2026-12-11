@@ -210,15 +210,27 @@ doesn't change any path in the namespace.
 
 ### Use a program's output
 
-A program's output is raw bytes. Turn it into text with `to_str`, then use
-the string functions on it:
+A program's output is shown as it arrives. Pipe it into a list function
+(see [Pipelines](#5-pipelines-work-with-structured-data)) to work with it
+line by line:
+
+```
+9sh> %ls | where { _ | contains("notes") }
+notes.txt
+9sh> files := %ls | lines
+9sh> files
+[notes.txt, src]
+9sh> %tail "-f" "app.log" | where { _ | contains("ERROR") }    # Ctrl+C to stop
+```
+
+Each line is text, so turn lines into numbers before adding them up:
+`%seq "1" "4" | each(to_int) | sum`.
+
+For the output as one piece of text, use `to_str`:
 
 ```
 9sh> %hostname | to_str | trim
 Stargazer
-9sh> files := %ls | to_str | trim | split("\n")
-9sh> files
-[notes.txt, src]
 ```
 
 ### Exit codes and chaining
@@ -271,14 +283,21 @@ so you filter and sort by field name, not by column position:
 
 ```
 9sh> [1, 2, 3] | each { |x| x * 2 }
-[2, 4, 6]
+2
+4
+6
 9sh> ls("/code/*.go") | sort_by("size") | select("name", "size")
-[{name: b.go, size: 2}, {name: a.go, size: 13}]
+{name: b.go, size: 2}
+{name: a.go, size: 13}
 9sh> ls("/local/*") | where { |f| !f.is_dir } | count
 1
-9sh> cat(/local/notes.txt) | trim | split("\n") | where { |l| l | starts_with("b") }
-[beta]
+9sh> cat(/local/notes.txt) | where { |l| l | starts_with("b") }
+beta
 ```
+
+The prompt shows what comes out of a pipe one item per line. Keep it in a
+variable and it's a list again: `x := [1, 2, 3] | each { |x| x * 2 }` makes
+`x` `[2, 4, 6]`.
 
 `{ |x| ... }` is a function; `where`, `each`, `sort_by` and friends call
 it for every element. For a one-parameter function there's a shorter
@@ -286,7 +305,9 @@ way to write it: leave out `|x|` and call the element `_`.
 
 ```
 9sh> [1, 2, 3] | each { _ * 2 }
-[2, 4, 6]
+2
+4
+6
 9sh> ls("/local/*") | where { !_.is_dir } | count
 1
 ```
@@ -308,6 +329,26 @@ function clearer. The functions you'll use most:
 
 The [reference](reference.md#data-pipelines) has the full list.
 
+### Items move one at a time
+
+A pipe doesn't wait for one stage to finish before it starts the next.
+Each item goes through as soon as it exists, so you see results while a
+slow command is still running, and endless input is fine:
+
+```
+9sh> %yes | take(2)
+y
+y
+9sh> range(1, 1000000000) | where { _ % 7 == 0 } | first
+7
+```
+
+`take`, `first`, `any` and `all` stop everything before them once they
+have what they need. `sort_by`, `group_by`, `reverse` and `join` have to
+see everything first, and so does a function of your own: it receives an
+ordinary list or text. Keeping the result, `x := %yes`, means holding all
+of it, so don't do that with something endless.
+
 ## 6. Jobs: run things in the background
 
 Put `&` after a command to run it in the background. You get a **job
@@ -328,9 +369,13 @@ current. The useful ones:
 | Field | Is |
 |---|---|
 | `j.status` | A record: `state`, `exit_code`, `pid`, `argv`, times |
-| `j.stdout`, `j.stderr` | Its output, once it finishes (`j.stdout \| to_str`) |
+| `j.stdout`, `j.stderr` | Its recent output, once it finishes (`j.stdout \| to_str`) |
 | `j \| wait` | Waits for it to finish |
 | `j.ctl = "kill"` | Stops it (also `"stop"`, `"resume"`, `"signal HUP"`) |
+
+A job keeps the last 1 MiB of its output (the `job_output_limit`
+setting), to look at. If you need all of a lot of output, send it to a
+file: `%sh "-c" "make > make.log 2>&1" &`.
 
 `ps()` lists every job as a table:
 
@@ -490,7 +535,8 @@ Settings you might change in `config.ky`:
 |---|---|---|
 | `fullscreen_programs` | `["vim", "htop", "less", ...]` | Programs that get the whole screen |
 | `history_mode` | `"all"` | `"unique"` keeps one copy of each command in history |
-| `pty_output_limit` | `1048576` | Bytes of output a `&pty` job keeps (`0` = all) |
+| `job_output_limit` | `1048576` | Bytes of recent output each job keeps (`0` = all) |
+| `transcript_limit` | `10000` | Lines kept on screen to scroll back through (`0` = all) |
 | `finished_jobs_limit` | `100` | Finished jobs kept in `/jobs` and `ps()` (`0` = all) |
 
 A `common.ky` holds the binds and variables you want every time:
@@ -718,6 +764,15 @@ running
 `ps()` on its own lists your local jobs; give it a host's `jobs`
 directory to list that host's.
 
+A block's output can go into a pipe that runs here, while the program is
+still running there. To follow a log on the host:
+
+```
+9sh> @buildbox { %tail "-f" "/var/log/app.log" } | where { _ | contains("ERROR") }
+```
+
+This needs a 9sh of the same version on both machines.
+
 ### Fullscreen programs there
 
 A program in `fullscreen_programs` runs on the host and takes over your
@@ -755,7 +810,7 @@ pane), attach by the job's path instead:
 ```
 
 A long-running session doesn't grow without end on the host: it keeps
-the last `pty_output_limit` bytes (1 MiB by default, set in the **host's**
+the last `job_output_limit` bytes (1 MiB by default, set in the **host's**
 `config.ky`), and `attach` asks the program to redraw. Finished jobs are
 cleared out after `finished_jobs_limit` of them.
 

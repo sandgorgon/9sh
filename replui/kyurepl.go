@@ -149,6 +149,10 @@ type kyuReplWidget struct {
 	mu          sync.Mutex
 	pendingEval *evalResult
 
+	// output is what the running evaluation has printed and the screen
+	// hasn't shown yet; it has its own lock. See outputLog.
+	output outputLog
+
 	// pendingFullscreen is set by applyEvalResult, from evalResult.
 	// fullscreen, when the source just evaluated turned out to be a
 	// fullscreen %cmd (see kyu/eval's runExternalFullscreen and
@@ -228,6 +232,7 @@ func (w *kyuReplWidget) Paint(p *cell.Painter) {
 	}
 	w.lastHeight = height
 	w.lastWidth = width
+	w.showOutput()
 
 	inputLines, cursorLine, cursorCol := w.renderInput()
 	visible := append(append([]replLine(nil), w.lines...), inputLines...)
@@ -614,6 +619,14 @@ func (w *kyuReplWidget) handleKey(ke input.KeyEvent) tui.Cmd {
 	// above) -- calling whichever one is nil, or already fired, is a
 	// harmless no-op, so both are always tried rather than picking one.
 	if w.busy {
+		// Output shows up while the command runs, so looking back
+		// through it has to work too.
+		switch ke.Key {
+		case input.KeyPgUp:
+			w.scrollOffset += max0(w.lastHeight - 1)
+		case input.KeyPgDown:
+			w.scrollOffset = max0(w.scrollOffset - max0(w.lastHeight-1))
+		}
 		if ctrl && ke.Rune == 'c' && w.env != nil {
 			if fn := w.env.InterruptHandler(); fn != nil {
 				fn()
@@ -1233,7 +1246,7 @@ func (w *kyuReplWidget) submit() tui.Cmd {
 		return nil
 	}
 	lines, _, _ := w.renderInput()
-	w.lines = append(w.lines, lines...)
+	w.appendTranscript(lines)
 	src := w.input
 	if trimmedNonEmpty(src) {
 		if w.historyUnique() {
@@ -1357,7 +1370,8 @@ type evalResult struct {
 // evaluate() directly with no Model/App in play to apply its result for
 // them (e.g. TestHistoryBuiltinsReachThisWidget).
 func (w *kyuReplWidget) applyEvalResult(res evalResult) tui.Cmd {
-	w.lines = append(w.lines, res.lines...)
+	w.showOutput()
+	w.appendTranscript(res.lines)
 	w.busy = false
 	if res.wrap != nil && *res.wrap == w.noWrap {
 		w.toggleWrap()
@@ -1421,10 +1435,10 @@ func (w *kyuReplWidget) evaluate(src string) evalResult {
 	// semantics -- guarded the same way eval.Eval below already
 	// tolerates a nil Env for those.
 	//
-	// The fullscreen and stderr hooks close over a local *evalResult
-	// (res, below) instead of writing into w the way they used to --
-	// see this method's own doc comment for why. A foreground %cmd's
-	// captured stderr lands in res.lines the same styled-as-an-ordinary-
+	// The fullscreen and output hooks close over locals (res and out,
+	// below) instead of writing into w the way they used to -- see this
+	// method's own doc comment for why. A foreground %cmd's captured
+	// stderr lands in res.lines (through out) the same styled-as-an-ordinary-
 	// result way it always has (resultStyle, not errorStyle: stderr
 	// isn't necessarily an error in kyu's sense, plenty of real CLI
 	// tools use it for progress/informational output) instead of being
@@ -1436,6 +1450,8 @@ func (w *kyuReplWidget) evaluate(src string) evalResult {
 	// w's own methods, exactly as before: see this method's doc comment
 	// for why that stays safe.
 	var res evalResult
+	out := &w.output
+	out.start(w.transcriptLimit())
 	if w.env != nil {
 		w.env.SetFullscreenHandler(func(cmd *exec.Cmd, onDone func(err error)) {
 			res.fullscreen = &fullscreenAttach{cmd: cmd, onDone: onDone}
@@ -1444,13 +1460,13 @@ func (w *kyuReplWidget) evaluate(src string) evalResult {
 			res.fullscreen = &fullscreenAttach{stream: attachStreamAdapter{stream}, onDone: onDone}
 		})
 		w.env.SetExternalOutputSink(func(stderr []byte) {
-			res.lines = append(res.lines, textLines(string(stderr), resultStyle)...)
+			out.addStderr(stderr)
 		})
 		// echo's lines, in order with everything else the evaluation
 		// shows. Not textLines: an empty echo is still a (blank) line.
 		w.env.SetOutputSink(func(p []byte) {
 			for _, row := range strings.Split(strings.TrimSuffix(string(p), "\n"), "\n") {
-				res.lines = append(res.lines, replLine{text: row, style: resultStyle})
+				out.add(replLine{text: row, style: resultStyle})
 			}
 		})
 		w.env.SetHistoryAccess(&eval.HistoryAccess{
@@ -1471,7 +1487,7 @@ func (w *kyuReplWidget) evaluate(src string) evalResult {
 			Set: func(on bool) { res.wrap = &on },
 		})
 	}
-	v, err := eval.Eval(prog, w.env)
+	v, err := eval.EvalTo(prog, w.env, out)
 	if w.env != nil {
 		w.env.SetFullscreenHandler(nil)
 		w.env.SetAttachHandler(nil)
@@ -1482,14 +1498,10 @@ func (w *kyuReplWidget) evaluate(src string) evalResult {
 	}
 	if eval.IsExit(err) {
 		res.quit = true
-		return res
-	}
-	if err != nil {
-		res.lines = append(res.lines, replLine{text: err.Error(), style: errorStyle})
-		return res
-	}
-	if v.Kind() != "null" {
-		res.lines = append(res.lines, resultLines(v)...)
+	} else if err != nil {
+		out.add(replLine{text: err.Error(), style: errorStyle})
+	} else if v.Kind() != "null" {
+		out.addValue(v)
 	}
 	return res
 }

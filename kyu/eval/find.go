@@ -3,6 +3,7 @@ package eval
 import (
 	"context"
 	"fmt"
+	"iter"
 	"path"
 	"sort"
 
@@ -30,54 +31,88 @@ import (
 // Unix find's default), and a matching directory is still recursed
 // into. No bind-cycle detection — matches glob's own scope, and a
 // namespace union has no structural reason to cycle back on itself.
+//
+// Matches come directory by directory, each one's entries in name order.
 func biFind(env *Env, args []value.Value) (value.Value, error) {
-	if len(args) != 2 {
-		return nil, fmt.Errorf("find: expected 2 arguments (a directory path, a name pattern), got %d", len(args))
+	walk, bad, err := findStart(env, args)
+	if err != nil || bad != nil {
+		return bad, err
 	}
-	dirPath, ok := args[0].(value.Path)
-	if !ok {
-		return nil, fmt.Errorf("find: first argument must be a path, got %s", args[0].Kind())
-	}
-	pattern, ok := args[1].(value.String)
-	if !ok {
-		return nil, fmt.Errorf("find: second argument must be a string pattern, got %s", args[1].Kind())
-	}
-	namespace := env.Namespace()
-	if namespace == nil {
-		return nil, fmt.Errorf("find: no namespace attached to this environment")
-	}
-
-	ctx := context.Background()
-	root, err := namespace.Attach(ctx, "9sh", "")
-	if err != nil {
-		return nil, err
-	}
-	dir, err := walkAll(ctx, root, splitPath(string(dirPath)))
-	if err != nil {
-		return value.ErrorVal{Msg: fmt.Sprintf("find: %v", err)}, nil
-	}
-
-	var matches []string
-	if err := findWalk(ctx, dir, string(dirPath), string(pattern), &matches); err != nil {
-		return value.ErrorVal{Msg: fmt.Sprintf("find: %v", err)}, nil
-	}
-	sort.Strings(matches)
-
-	out := make([]value.Value, len(matches))
-	for i, m := range matches {
-		out[i] = value.Path(m)
+	var out []value.Value
+	for v, err := range walk {
+		if err != nil {
+			return value.ErrorVal{Msg: fmt.Sprintf("find: %v", err)}, nil
+		}
+		out = append(out, v)
 	}
 	return value.NewList(out), nil
 }
 
+// findSource is find at the start of a pipe: matches go on as they're
+// found, and take(1) ends the search.
+func findSource(env *Env, p *pipeline, args []value.Value) (value.Value, error) {
+	walk, bad, err := findStart(env, args)
+	if err != nil || bad != nil {
+		return bad, err
+	}
+	next, stop := iter.Pull2(walk)
+	p.onClose = append(p.onClose, stop)
+	return p.source(func() (value.Value, bool, error) {
+		v, err, ok := next()
+		if err != nil {
+			return nil, false, fmt.Errorf("find: %w", err)
+		}
+		return v, ok, nil
+	}), nil
+}
+
+// findStart checks find's arguments and returns its matches as a
+// sequence, which ends at the first error. bad is the error value for a
+// directory that isn't there.
+func findStart(env *Env, args []value.Value) (walk iter.Seq2[value.Value, error], bad value.Value, err error) {
+	if len(args) != 2 {
+		return nil, nil, fmt.Errorf("find: expected 2 arguments (a directory path, a name pattern), got %d", len(args))
+	}
+	dirPath, ok := args[0].(value.Path)
+	if !ok {
+		return nil, nil, fmt.Errorf("find: first argument must be a path, got %s", args[0].Kind())
+	}
+	pattern, ok := args[1].(value.String)
+	if !ok {
+		return nil, nil, fmt.Errorf("find: second argument must be a string pattern, got %s", args[1].Kind())
+	}
+	namespace := env.Namespace()
+	if namespace == nil {
+		return nil, nil, fmt.Errorf("find: no namespace attached to this environment")
+	}
+	ctx := context.Background()
+	root, err := namespace.Attach(ctx, "9sh", "")
+	if err != nil {
+		return nil, nil, err
+	}
+	dir, err := walkAll(ctx, root, splitPath(string(dirPath)))
+	if err != nil {
+		return nil, value.ErrorVal{Msg: fmt.Sprintf("find: %v", err)}, nil
+	}
+	if _, err := path.Match(string(pattern), ""); err != nil {
+		return nil, value.ErrorVal{Msg: fmt.Sprintf("find: %v", err)}, nil
+	}
+	return func(yield func(value.Value, error) bool) {
+		findWalk(ctx, dir, string(dirPath), string(pattern), yield)
+	}, nil, nil
+}
+
 // findWalk recursively walks dir (whose full namespace path is dirPath,
-// no trailing slash except at the root "/"), appending every descendant
-// whose base name matches pattern to matches.
-func findWalk(ctx context.Context, dir server.File, dirPath, pattern string, matches *[]string) error {
+// no trailing slash except at the root "/"), yielding every descendant
+// whose base name matches pattern. It returns false once it should stop:
+// after an error, or when yield says so.
+func findWalk(ctx context.Context, dir server.File, dirPath, pattern string, yield func(value.Value, error) bool) bool {
 	entries, err := ns.ReadDirEntries(ctx, dir)
 	if err != nil {
-		return err
+		yield(nil, err)
+		return false
 	}
+	sort.Slice(entries, func(i, j int) bool { return entries[i].Name < entries[j].Name })
 	for _, ent := range entries {
 		full := dirPath + "/" + ent.Name
 		if dirPath == "/" {
@@ -85,20 +120,22 @@ func findWalk(ctx context.Context, dir server.File, dirPath, pattern string, mat
 		}
 		ok, err := path.Match(pattern, ent.Name)
 		if err != nil {
-			return err
+			yield(nil, err)
+			return false
 		}
-		if ok {
-			*matches = append(*matches, full)
+		if ok && !yield(value.Path(full), nil) {
+			return false
 		}
 		if ent.Qid.IsDir() {
 			child, err := dir.Walk(ctx, ent.Name)
 			if err != nil {
-				return fmt.Errorf("%s: %w", full, err)
+				yield(nil, fmt.Errorf("%s: %w", full, err))
+				return false
 			}
-			if err := findWalk(ctx, child, full, pattern, matches); err != nil {
-				return err
+			if !findWalk(ctx, child, full, pattern, yield) {
+				return false
 			}
 		}
 	}
-	return nil
+	return true
 }

@@ -471,9 +471,11 @@ func runSource(src string, env *eval.Env) (ok bool, exit *eval.ExitSignal) {
 	return ok, exit
 }
 
-// evalSource is runSource without printing: it returns the program's
-// final value (nil after a parse error, runtime error or exit) so
-// runProgram can treat a final error value as a failure.
+// evalSource is runSource without printing the final value: it returns
+// it (nil after a parse error, runtime error or exit) so runProgram can
+// treat a final error value as a failure. What a final pipe or command
+// produces is printed here, though, as it is produced, and the value is
+// then Null.
 func evalSource(src string, env *eval.Env) (v value.Value, ok bool, exit *eval.ExitSignal) {
 	// Covers both whole programs (runProgram: a script file or -c) and
 	// the plain line REPL's per-line parse (repl(), below) -- native_programs (see
@@ -490,7 +492,9 @@ func evalSource(src string, env *eval.Env) (v value.Value, ok bool, exit *eval.E
 		}
 		return nil, false, nil
 	}
-	v, err := eval.Eval(prog, env)
+	out := eval.NewTextOutput(os.Stdout)
+	v, err := eval.EvalTo(prog, env, out)
+	out.EndLine()
 	if sig, ok := eval.AsExit(err); ok {
 		return nil, true, &sig
 	}

@@ -28,10 +28,9 @@ import (
 // oldest bytes are dropped. Offsets stay absolute — base counts the
 // dropped bytes, so data holds [base, base+len(data)) — and a read at
 // an offset that was dropped fails with *DroppedError instead of
-// returning the wrong bytes. Only a pty job's stdout gets a limit (see
-// Job.startSubprocessPty): a terminal session only ever needs its
-// recent screen, while a plain job's output is data that must arrive
-// whole.
+// returning the wrong bytes. Every job's stdout and stderr have a limit:
+// /jobs shows what a command has been printing, while all of its output
+// goes to whoever it was piped to (see capture.go).
 type growBuf struct {
 	mu     sync.Mutex
 	cond   *sync.Cond
@@ -46,7 +45,7 @@ type growBuf struct {
 type DroppedError struct{ Start int64 }
 
 func (e *DroppedError) Error() string {
-	return fmt.Sprintf("output before byte %d was dropped (pty_output_limit); it now starts there", e.Start)
+	return fmt.Sprintf("output before byte %d was dropped (job_output_limit); it now starts there", e.Start)
 }
 
 // limitSlack is how far past its limit a buffer may grow before the

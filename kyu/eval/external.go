@@ -3,15 +3,10 @@ package eval
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
-	"strconv"
 	"strings"
-	"time"
-
-	p9 "github.com/sandgorgon/9p"
 
 	"github.com/sandgorgon/9sh/kyu/ast"
 	"github.com/sandgorgon/9sh/kyu/value"
@@ -64,7 +59,7 @@ import (
 // and fallback instead of 9sh's. Still routed through /jobs like any
 // other foreground command (native programs aren't necessarily
 // fullscreen; that's fullscreen_programs' own, orthogonal, concern).
-func runExternal(x *ast.ExternalCall, in value.Value, env *Env) (value.Value, error) {
+func runExternal(p *pipeline, x *ast.ExternalCall, in value.Value, env *Env) (value.Value, error) {
 	name, err := externalCallName(x, env)
 	if err != nil {
 		return nil, err
@@ -85,8 +80,8 @@ func runExternal(x *ast.ExternalCall, in value.Value, env *Env) (value.Value, er
 		if err != nil {
 			return nil, err
 		}
-		if p, ok := v.(value.Path); ok && !native {
-			if bad := checkNamespaceOnlyPath(env, "%", name, i, p); bad != nil {
+		if path, ok := v.(value.Path); ok && !native {
+			if bad := checkNamespaceOnlyPath(env, "%", name, i, path); bad != nil {
 				return *bad, nil
 			}
 		}
@@ -98,7 +93,12 @@ func runExternal(x *ast.ExternalCall, in value.Value, env *Env) (value.Value, er
 	}
 
 	if env.Namespace() != nil {
-		return runExternalViaJob(env, name, args, in)
+		return startCommand(p, env, name, append([]string{name}, args...), in)
+	}
+	if in != nil {
+		if in, err = p.collect(in); err != nil {
+			return nil, err
+		}
 	}
 	return runExternalDirect(env, name, args, in)
 }
@@ -197,201 +197,6 @@ type jobWaitStatus struct {
 	Signal   string `json:"signal"`
 }
 
-// runExternalViaJob is runExternalDirect's job-tracked equivalent: the
-// same clone/argv/stdin/ctl-start sequence evalBackground uses, but
-// blocks on wait before returning instead of handing back a live
-// record. A job that fails to start (job.StateFailed — its status
-// carries the exec.Start error, since the ctl "start" Write itself
-// never fails for this case, only the job's terminal status does)
-// becomes a value.ErrorVal, matching runExternalDirect's
-// exec.Start()-failure handling exactly, so kyu code can't tell which
-// path ran from a bad-command-name failure alone.
-func runExternalViaJob(env *Env, name string, args []string, in value.Value) (value.Value, error) {
-	namespace := env.Namespace()
-	jobRoot := env.JobRoot()
-	tsStart := time.Now()
-	ctx := context.Background()
-	root, err := namespace.Attach(ctx, "9sh", "")
-	if err != nil {
-		return nil, err
-	}
-	clone, err := openFile(ctx, root, p9.OREAD, jobPath(jobRoot, "clone")...)
-	if err != nil {
-		return nil, fmt.Errorf("%%%s: %w (is %s bound?)", name, err, jobPathStr(jobRoot))
-	}
-	idBytes, err := readAllFile(ctx, clone)
-	if err != nil {
-		return nil, fmt.Errorf("%%%s: reading job id: %w", name, err)
-	}
-	clone.Close()
-	id := strings.TrimSpace(string(idBytes))
-
-	argv := append([]string{name}, args...)
-	argvFile, err := openFile(ctx, root, p9.OWRITE, jobPath(jobRoot, id, "argv")...)
-	if err != nil {
-		return nil, err
-	}
-	if _, err := argvFile.Write(ctx, 0, []byte(strings.Join(argv, "\n"))); err != nil {
-		return nil, fmt.Errorf("%%%s: writing argv: %w", name, err)
-	}
-	argvFile.Close()
-
-	// A prior cd(...) overrides the job's default cwd (its own process's
-	// os.Getwd(), see job.New) — only written when set, matching argv's
-	// "small config file written once before ctl start" shape.
-	cwd, envVars, err := jobCwdAndEnv(ctx, env, jobRoot)
-	if err != nil {
-		return nil, fmt.Errorf("%%%s: reading /env: %w", name, err)
-	}
-	if cwd != "" {
-		cwdFile, err := openFile(ctx, root, p9.OWRITE, jobPath(jobRoot, id, "cwd")...)
-		if err != nil {
-			return nil, err
-		}
-		if _, err := cwdFile.Write(ctx, 0, []byte(cwd)); err != nil {
-			return nil, fmt.Errorf("%%%s: writing cwd: %w", name, err)
-		}
-		cwdFile.Close()
-	}
-
-	// The job protocol's "env" file is already fully wired (job.go's
-	// startSubprocess sets cmd.Env from it) — the only new part here is
-	// populating it from /env's current contents (setenv/getenv's
-	// backing store) instead of leaving it unwritten, which left every
-	// job silently inheriting os/exec's own default. A nil slice (no
-	// /env bound — mainly tests that don't go through cmd/9sh's full
-	// bootstrap) skips the write entirely, so the job's own env stays
-	// unset and still inherits normally, unchanged from before this.
-	if envVars != nil {
-		envFile, err := openFile(ctx, root, p9.OWRITE, jobPath(jobRoot, id, "env")...)
-		if err != nil {
-			return nil, err
-		}
-		if _, err := envFile.Write(ctx, 0, []byte(strings.Join(envVars, "\n"))); err != nil {
-			return nil, fmt.Errorf("%%%s: writing env: %w", name, err)
-		}
-		envFile.Close()
-	}
-
-	ctlFile, err := openFile(ctx, root, p9.OWRITE, jobPath(jobRoot, id, "ctl")...)
-	if err != nil {
-		return nil, err
-	}
-	if _, err := ctlFile.Write(ctx, 0, []byte("start")); err != nil {
-		return nil, fmt.Errorf("%%%s: starting job: %w", name, err)
-	}
-	ctlFile.Close()
-
-	// stdin is written only after start, not before: it's a real
-	// io.Pipe() (synchronous, unbuffered), and nothing reads from it
-	// until the process is actually running and os/exec's internal
-	// stdin-forwarding goroutine begins draining it — a write attempted
-	// before ctl start would deadlock waiting for a reader that doesn't
-	// exist yet.
-	stdinFile, err := openFile(ctx, root, p9.OWRITE, jobPath(jobRoot, id, "stdin")...)
-	if err != nil {
-		return nil, err
-	}
-	if in != nil {
-		if _, err := stdinFile.Write(ctx, 0, renderForExternal(in)); err != nil {
-			return nil, fmt.Errorf("%%%s: writing stdin: %w", name, err)
-		}
-	}
-	stdinFile.Close() // EOF regardless of whether anything was written — see job/job_test.go's note
-
-	// A -repl Ctrl-C between here and wait returning should interrupt
-	// this job, not the whole shell — see Env.SetInterruptHandler's doc
-	// comment. "signal INT" (Job.Ctl's real-SIGINT path, job.go) rather
-	// than "kill"/SIGKILL, matching what Ctrl-C actually sends in a
-	// normal shell so the child can handle it gracefully. Reopens the
-	// ctl file fresh each call rather than keeping the one already
-	// closed above (line ~171) — this fires rarely, if ever, so there's
-	// no reason to hold a handle open for the job's entire runtime just
-	// for it.
-	env.SetInterruptHandler(func() {
-		ctlFile, err := openFile(ctx, root, p9.OWRITE, jobPath(jobRoot, id, "ctl")...)
-		if err != nil {
-			return
-		}
-		defer ctlFile.Close()
-		ctlFile.Write(ctx, 0, []byte("signal INT"))
-	})
-	defer env.SetInterruptHandler(nil)
-
-	waitFile, err := openFile(ctx, root, p9.OREAD, jobPath(jobRoot, id, "wait")...)
-	if err != nil {
-		return nil, err
-	}
-	waitBytes, err := readAllFile(ctx, waitFile)
-	waitFile.Close()
-	if err != nil {
-		return nil, fmt.Errorf("%%%s: waiting: %w", name, err)
-	}
-	var st jobWaitStatus
-	if err := json.Unmarshal(waitBytes, &st); err != nil {
-		return nil, fmt.Errorf("%%%s: decoding job status: %w", name, err)
-	}
-
-	// Unlike evalBackground (which never waits, so has no terminal status
-	// in hand at all), runExternalViaJob already blocked on wait above —
-	// record synchronously here with the real result, whatever it was,
-	// rather than spawning a second goroutine to re-derive what's already
-	// known.
-	if host, ok := isProxyJobRoot(jobRoot); ok {
-		if rec := env.ProxyRecorder(); rec != nil {
-			remoteID, _ := strconv.Atoi(id)
-			rec(host, remoteID, argv, tsStart, time.Now(), st.ExitCode, st.Signal)
-		}
-	}
-
-	if st.State == "failed" {
-		return value.ErrorVal{Msg: fmt.Sprintf("%%%s: %s", name, st.Err)}, nil
-	}
-	env.SetLastExitCode(st.ExitCode) // see Env.SetLastExitCode's doc comment
-
-	stdoutFile, err := openFile(ctx, root, p9.OREAD, jobPath(jobRoot, id, "stdout")...)
-	if err != nil {
-		return nil, err
-	}
-	out, err := readAllFile(ctx, stdoutFile)
-	stdoutFile.Close()
-	if err != nil {
-		return nil, fmt.Errorf("%%%s: reading stdout: %w", name, err)
-	}
-
-	// The job's stderr is captured into its own growBuf (job.go), same as
-	// stdout, rather than inherited live from the terminal — so unlike
-	// runExternalDirect (which wires cmd.Stderr = os.Stderr and gets it for
-	// free), it has to be explicitly read back and forwarded here. Without
-	// this, stderr silently vanishes for the common bare-%cmd case: nothing
-	// else reads or returns it, and there's no job handle in the caller's
-	// hands to fetch it from afterward.
-	//
-	// Forwarding target depends on Env.ExternalOutputSink (see its own doc
-	// comment): a direct os.Stderr.Write here used to be unconditional,
-	// which — because this function is the path every foreground %cmd
-	// actually takes once a namespace is attached, i.e. always inside
-	// replui's TUI — corrupted the TUI's own screen: replui owns the
-	// terminal via a diffed cell renderer, and a raw write outside that
-	// renderer's own bookkeeping desyncs "what's on screen" from reality.
-	stderrFile, err := openFile(ctx, root, p9.OREAD, jobPath(jobRoot, id, "stderr")...)
-	if err != nil {
-		return nil, err
-	}
-	errOut, err := readAllFile(ctx, stderrFile)
-	stderrFile.Close()
-	if err != nil {
-		return nil, fmt.Errorf("%%%s: reading stderr: %w", name, err)
-	}
-	if sink := env.ExternalOutputSink(); sink != nil {
-		sink(errOut)
-	} else {
-		os.Stderr.Write(errOut)
-	}
-
-	return value.Bytes(out), nil
-}
-
 // checkNamespaceOnlyPath guards the "no FUSE" boundary (see README's
 // Design section): a Path that resolves inside the namespace but not on
 // the real filesystem is invisible to a legacy binary, which will do a
@@ -474,21 +279,28 @@ func renderForExternal(v value.Value) []byte {
 	case *value.List:
 		var buf bytes.Buffer
 		for _, row := range x.Elems {
-			if rec, ok := row.(*value.Record); ok {
-				for i, k := range rec.Keys() {
-					if i > 0 {
-						buf.WriteByte('\t')
-					}
-					fv, _ := rec.Get(k)
-					buf.WriteString(fv.String())
-				}
-			} else {
-				buf.WriteString(row.String())
-			}
-			buf.WriteByte('\n')
+			buf.Write(renderItem(row))
 		}
 		return buf.Bytes()
 	default:
 		return []byte(x.String() + "\n")
 	}
+}
+
+// renderItem is one item of a list, or of a stream, as a line of text.
+func renderItem(v value.Value) []byte {
+	rec, ok := v.(*value.Record)
+	if !ok {
+		return []byte(v.String() + "\n")
+	}
+	var buf bytes.Buffer
+	for i, k := range rec.Keys() {
+		if i > 0 {
+			buf.WriteByte('\t')
+		}
+		fv, _ := rec.Get(k)
+		buf.WriteString(fv.String())
+	}
+	buf.WriteByte('\n')
+	return buf.Bytes()
 }

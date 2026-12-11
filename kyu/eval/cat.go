@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	p9 "github.com/sandgorgon/9p"
+	"github.com/sandgorgon/9p/server"
 
 	"github.com/sandgorgon/9sh/kyu/value"
 )
@@ -30,40 +31,62 @@ import (
 // lower), same as cat-ing a binary file to a terminal in any other
 // shell.
 func biCat(env *Env, args []value.Value) (value.Value, error) {
-	if len(args) != 1 {
-		return nil, fmt.Errorf("cat: expected 1 argument (a path), got %d", len(args))
-	}
-	p, ok := args[0].(value.Path)
-	if !ok {
-		return nil, fmt.Errorf("cat: expected a path, got %s", args[0].Kind())
-	}
-	namespace := env.Namespace()
-	if namespace == nil {
-		return nil, fmt.Errorf("cat: no namespace attached to this environment")
-	}
-	ctx := context.Background()
-	root, err := namespace.Attach(ctx, "9sh", "")
-	if err != nil {
-		return nil, err
-	}
-	f, err := walkAll(ctx, root, splitPath(string(p)))
-	if err != nil {
-		return value.ErrorVal{Msg: fmt.Sprintf("cat: %v", err)}, nil
-	}
-	st, err := f.Stat(ctx)
-	if err != nil {
-		return value.ErrorVal{Msg: fmt.Sprintf("cat: %v", err)}, nil
-	}
-	if st.Qid.IsDir() {
-		return value.ErrorVal{Msg: fmt.Sprintf("cat: %s: is a directory", p)}, nil
-	}
-	if err := f.Open(ctx, p9.OREAD); err != nil {
-		return value.ErrorVal{Msg: fmt.Sprintf("cat: %v", err)}, nil
+	f, bad, err := openCat(env, args)
+	if err != nil || bad != nil {
+		return bad, err
 	}
 	defer f.Close()
-	content, err := readAllFile(ctx, f)
+	content, err := readAllFile(context.Background(), f)
 	if err != nil {
 		return value.ErrorVal{Msg: fmt.Sprintf("cat: %v", err)}, nil
 	}
 	return value.String(content), nil
+}
+
+// catSource is cat at the start of a pipe: the file is read as the pipe
+// goes, so a huge one is never held whole, and one that is still growing
+// (a running job's stdout) is followed.
+func catSource(env *Env, p *pipeline, args []value.Value) (value.Value, error) {
+	f, bad, err := openCat(env, args)
+	if err != nil || bad != nil {
+		return bad, err
+	}
+	return p.fileStream(f, textStream, "cat"), nil
+}
+
+// openCat opens cat's file. bad is the error value for one that can't be.
+func openCat(env *Env, args []value.Value) (f server.File, bad value.Value, err error) {
+	if len(args) != 1 {
+		return nil, nil, fmt.Errorf("cat: expected 1 argument (a path), got %d", len(args))
+	}
+	p, ok := args[0].(value.Path)
+	if !ok {
+		return nil, nil, fmt.Errorf("cat: expected a path, got %s", args[0].Kind())
+	}
+	namespace := env.Namespace()
+	if namespace == nil {
+		return nil, nil, fmt.Errorf("cat: no namespace attached to this environment")
+	}
+	ctx := context.Background()
+	root, err := namespace.Attach(ctx, "9sh", "")
+	if err != nil {
+		return nil, nil, err
+	}
+	fail := func(err error) (server.File, value.Value, error) {
+		return nil, value.ErrorVal{Msg: fmt.Sprintf("cat: %v", err)}, nil
+	}
+	if f, err = walkAll(ctx, root, splitPath(string(p))); err != nil {
+		return fail(err)
+	}
+	st, err := f.Stat(ctx)
+	if err != nil {
+		return fail(err)
+	}
+	if st.Qid.IsDir() {
+		return fail(fmt.Errorf("%s: is a directory", p))
+	}
+	if err := f.Open(ctx, p9.OREAD); err != nil {
+		return fail(err)
+	}
+	return f, nil, nil
 }

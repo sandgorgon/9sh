@@ -8,6 +8,70 @@ once a first tagged release is cut.
 
 ## [Unreleased]
 
+### Breaking
+
+- **Pipes stream.** Items move through `a | b | c` as they are produced,
+  instead of each stage running to its end and handing over everything.
+  What can change for a script:
+  - Side effects in different stages interleave: `echo` in two stages
+    prints per item, not per stage. To get the old order, keep the first
+    part in a variable (`xs := a | b`, then `xs | c`).
+  - A command that can't start is the result of the whole pipe, where a
+    later stage sometimes got the error as data (`%nosuch | to_str` was a
+    String). Handle it with `??`, or in a function of your own.
+  - A command whose reader has enough is stopped with SIGPIPE, as in any
+    shell. To let it finish, collect it first: `x := %cmd`.
+  - `find` gives matches directory by directory, in name order.
+- **The prompt shows a pipe's items one per line**, as they arrive:
+  `[1, 2] | each { _ * 2 }` prints `2` and `4`, not `[2, 4]`, also as a
+  script's last statement. To print the list, keep it: `x := ...`, then
+  `x`.
+- **`/jobs` keeps only each job's recent output**, so `j.stdout` of a
+  `%cmd &` gives at most the last `job_output_limit` bytes (1 MiB). Send
+  it to a file to keep all of more than that. Pipes and variables get
+  all of a command's output, as before.
+- **`pty_output_limit` is now `job_output_limit`**, and covers every job.
+  Rename it in `config.ky`.
+- Background kyu code (`{ ... } &`) whose value is bigger than
+  `job_output_limit` fails, since its value is only in `/jobs`. Write it
+  to a file in the block.
+- Commands on a host (`@host { %cmd }`) need this version of 9sh on that
+  host too. Update both.
+
+### Added
+
+- A command's output is shown while it runs: `%make` shows its progress,
+  in the TUI, `-repl`, scripts and `-c`. Page Up and Page Down work
+  meanwhile.
+- `%a | %b` runs both at once, and endless input works:
+  `%yes | %head`, `%tail "-f" "log" | where { ... }`,
+  `range(1, 1000000000) | first`. From a host too:
+  `@web { %tail "-f" "log" } | where { ... }`.
+- List functions take text, line by line: `%ls | where { _ |
+  contains("go") }`, `cat(/local/log) | count`. This was an error. `lines`
+  does it by name: `files := %ls | lines`.
+- `transcript_limit` (default 10000; 0 = no limit): how many lines the
+  TUI's transcript keeps, holding at most 2 MiB of text. It used to grow
+  until Ctrl+L, taking memory and making every redraw slower.
+
+### Changed
+
+- A job record no longer shows the job's environment, which can hold
+  passwords and tokens, and which starting a job with `&` printed every
+  time. `j.env` still gives it.
+- Showing the record of a running job doesn't wait for it to finish.
+
+### Fixed
+
+- A command printing without end (`%yes`) could take all memory. Now only
+  collecting it can.
+- Piping a large value into a command that ends without reading all of
+  it (`big | %true`, `big | %head`) no longer hangs.
+- Killing a job whose command had started others no longer leaves it
+  running until those end too.
+- `/jobs/N/status` read in several parts while it changed could come out
+  garbled.
+
 ## [0.26.1] - 2026-12-11
 
 ### Changed

@@ -145,7 +145,7 @@ var startupSequenceHelp = []string{
 	"   snapshot, not a live view: setenv() writes into it, not into",
 	"   9sh's real process environment.",
 	"5. /config bound -- ~/.config/9/config/config.ky is seeded with",
-	"   defaults (fullscreen_programs, native_programs, history_mode) the",
+	"   defaults (fullscreen_programs, history_mode, limits, ...) the",
 	"   first time only; an existing file is never overwritten.",
 	"6. /ns bound -- a read-only view of this namespace's own binds",
 	"   (/ns/binds, /ns/binds.json, /ns/log, /ns/log.json); see binds()",

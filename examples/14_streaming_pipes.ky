@@ -1,0 +1,27 @@
+# Pipes stream: an item moves through every stage as soon as it exists,
+# so nothing waits for a command to finish, or holds all of its output.
+
+# yes never ends by itself. take(3) has enough after three lines, and
+# stops it.
+few := %yes "again" | take(3)
+
+# A list function gets a command's output line by line, as Strings.
+# Numbers need to_int.
+total := %seq "1" "100" | each(to_int) | where { _ % 2 == 0 } | sum
+
+# Two commands side by side, as in any shell.
+%seq "1" "1000000000" | %head "-n" "2"
+head_exit := exit_code()
+
+# The stages take turns: each item is printed by both before the next
+# one starts.
+[1, 2] | each { |n| echo("first stage:", n); n } | each { |n| echo("second stage:", n) }
+
+# range at the start of a pipe makes numbers as they are asked for.
+found := range(1, 1000000000000) | where { _ * _ > 5000 } | first
+
+# Keeping a pipe's result collects it into an ordinary value. `lines`
+# makes a List of a text's lines.
+words := %printf "one\\ntwo\\n" | lines
+
+format("took {}; the even numbers add up to {}; head exited {}; found {}; words {}", few, total, head_exit, found, words)

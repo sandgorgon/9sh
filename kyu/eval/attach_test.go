@@ -334,30 +334,47 @@ func readUntilContains(t *testing.T, files *jobPtyFiles, want string, timeout ti
 	return buf.String(), errors.New("timed out waiting for output")
 }
 
-// --- pty_output_limit / finished_jobs_limit reach the job manager ---
+// --- job_output_limit / finished_jobs_limit reach the job manager ---
 
 func TestJobLimitSettingsReachTheManager(t *testing.T) {
 	env, mgr := jobsEnvWithManager(t)
 	runEnv(t, `1`, env)
-	if mgr.PtyOutputLimit() != job.DefaultPtyOutputLimit || mgr.FinishedLimit() != job.DefaultFinishedLimit {
-		t.Fatalf("unset: limits %d/%d, want the defaults", mgr.PtyOutputLimit(), mgr.FinishedLimit())
+	if mgr.OutputLimit() != job.DefaultOutputLimit || mgr.FinishedLimit() != job.DefaultFinishedLimit {
+		t.Fatalf("unset: limits %d/%d, want the defaults", mgr.OutputLimit(), mgr.FinishedLimit())
 	}
-	runEnv(t, `pty_output_limit := 5000`, env)
+	runEnv(t, `job_output_limit := 5000`, env)
 	runEnv(t, `finished_jobs_limit := 0`, env)
-	if mgr.PtyOutputLimit() != 5000 || mgr.FinishedLimit() != 0 {
-		t.Fatalf("after setting: limits %d/%d, want 5000/0", mgr.PtyOutputLimit(), mgr.FinishedLimit())
+	if mgr.OutputLimit() != 5000 || mgr.FinishedLimit() != 0 {
+		t.Fatalf("after setting: limits %d/%d, want 5000/0", mgr.OutputLimit(), mgr.FinishedLimit())
 	}
 	// A bad value falls back to the default instead of breaking anything.
-	runEnv(t, `pty_output_limit := "big"`, env)
+	runEnv(t, `job_output_limit := "big"`, env)
 	runEnv(t, `finished_jobs_limit := -3`, env)
-	if mgr.PtyOutputLimit() != job.DefaultPtyOutputLimit || mgr.FinishedLimit() != job.DefaultFinishedLimit {
-		t.Fatalf("bad values: limits %d/%d, want the defaults", mgr.PtyOutputLimit(), mgr.FinishedLimit())
+	if mgr.OutputLimit() != job.DefaultOutputLimit || mgr.FinishedLimit() != job.DefaultFinishedLimit {
+		t.Fatalf("bad values: limits %d/%d, want the defaults", mgr.OutputLimit(), mgr.FinishedLimit())
+	}
+}
+
+// A command that ends without reading all its input must not hang the
+// prompt, and its output still counts.
+func TestCommandEndingBeforeItsInputIsRead(t *testing.T) {
+	env, _ := jobsEnvWithManager(t)
+	env.Define("big", value.Bytes(bytes.Repeat([]byte("x"), 3<<20)))
+	done := make(chan value.Value, 1)
+	go func() { done <- runEnv(t, `big | %sh "-c" "echo done"`, env) }()
+	select {
+	case got := <-done:
+		if b, ok := got.(value.Bytes); !ok || string(b) != "done\n" {
+			t.Errorf("got %v, want the command's output", got)
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("hung")
 	}
 }
 
 // --- attach after output was dropped ---
 
-// droppingOut is a pty job's stdout after pty_output_limit dropped
+// droppingOut is a pty job's stdout after job_output_limit dropped
 // everything before start: reads below it fail, as growBuf's do.
 type droppingOut struct {
 	server.File
@@ -417,7 +434,7 @@ func TestAttachRecordStartsAtOutputStartAndAsksForRedraw(t *testing.T) {
 	skipUnlessOnPath(t, "sh")
 	skipUnlessOnPath(t, "head")
 	env, mgr := jobsEnvWithManager(t)
-	runEnv(t, `pty_output_limit := 8192`, env)
+	runEnv(t, `job_output_limit := 8192`, env)
 	v := runEnv(t, `%sh "-c" "n=0; trap 'n=$((n+1)); echo winch-$n' WINCH; head -c 60000 /dev/zero | tr '\\0' x; echo; echo tail-end; while true; do sleep 0.05; done" &pty`, env)
 	rec := v.(*value.Record)
 	t.Cleanup(func() {

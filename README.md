@@ -330,8 +330,10 @@ can jump to what you need instead of reading it as one wall of text:
   which, `ps()` lists both together). A bare `{ ... }` block is
   auto-invoked with zero arguments (`{ slow_thing() } &`, not just
   `f(x) &`, which was already a call); its result comes back the same
-  way a `%cmd`'s captured stdout does — bytes on the job's own `stdout`
-  field, once it reaches a terminal state. Local only: backgrounding
+  way a `%cmd`'s output does — bytes on the job's own `stdout`
+  field, once it reaches a terminal state (a pipe's items one per line).
+  A value bigger than `job_output_limit` makes the job fail, rather than
+  giving a part of it; write it to a file in the block. Local only: backgrounding
   kyu code inside `@host{ ... }` is a clear error, unlike `%cmd &`,
   which works there — running arbitrary kyu on a remote peer would mean
   shipping a live closure across the wire, a different, much bigger
@@ -347,7 +349,10 @@ can jump to what you need instead of reading it as one wall of text:
   `signal NAME` (`signal HUP`), `priority N` (the nice value of a running
   subprocess job), `pty` (opt a pending subprocess job into a real pty
   instead of plain pipes — see [Pty jobs and remote
-  terminals](#pty-jobs-and-remote-terminals) below), `resize ROWS COLS`
+  terminals](#pty-jobs-and-remote-terminals) below), `capture` (what a
+  pipe uses, before `start`: the job's `capture` and `capture_err` files
+  then give one reader all of the output, and the command waits when that
+  reader is slow), `resize ROWS COLS`
   (only meaningful once opted into `pty`), and `detach` (sets the
   `detached` flag `status` and `ps()` report; the process itself is
   unaffected). `stop`/`resume`/`signal`/`priority`/`pty` are
@@ -375,6 +380,10 @@ can jump to what you need instead of reading it as one wall of text:
   `$`-prefixed syntax. Tracks only the last *foreground* `%cmd` — a
   backgrounded `%cmd &`'s exit code is already on its own job record
   (`j.status.exit_code`, `j | wait`).
+- A `%cmd`'s output is shown as it arrives when nothing keeps it (at the
+  prompt, or as a script's last statement), collected whole when
+  something does (`x := %cmd`), and moves through a pipe while the
+  command runs: see [pipes](#data-pipelines-and-collections).
 - `|` is a structured pipe by default (`where`/`select`/`sort_by`/
   `group_by`/`each`/...), not raw bytes — `%` is the sigil that marks
   "this call is bytes, not structured data."
@@ -461,17 +470,18 @@ can jump to what you need instead of reading it as one wall of text:
   program like `vim` gets the real screen, since there's no job/pty
   involved there at all.
 - Memory stays bounded for long-running sessions, on whichever 9sh runs
-  the jobs (yours, or the host's for `@host` jobs), by two settings in
-  `config.ky` (or typed at the prompt; either takes effect at the next
+  the jobs (yours, or the host's for `@host` jobs), by these settings in
+  `config.ky` (or typed at the prompt; each takes effect at the next
   prompt, for running jobs too):
-  - `pty_output_limit := 1048576` (the default, 1 MiB): how much output
-    a `pty` job keeps. Older output is dropped, so an `htop` or shell
-    left open for days doesn't grow without end. `attach()` then starts
-    from the oldest kept byte and asks the program to redraw (SIGWINCH),
-    since the kept part can start mid-screen; a job's
-    `status.output_start` says where the kept output begins. Plain jobs
-    always keep all their output — it's data, and a foreground `%cmd`'s
-    value is read from it whole.
+  - `job_output_limit := 1048576` (the default, 1 MiB): how much of its
+    recent output `/jobs` keeps for each job. Older output is dropped, so
+    a build, an `htop` or a shell left running for days doesn't grow
+    without end; a job's `status.output_start` says where the kept output
+    begins. What a command gives to a pipe or a variable is always whole
+    (see [pipes](#data-pipelines-and-collections)): this is only about
+    what stays to look at. On a `pty` job, `attach()` starts from the
+    oldest kept byte and asks the program to redraw (SIGWINCH), since
+    the kept part can start mid-screen.
   - `finished_jobs_limit := 100` (the default): how many finished jobs
     stay in `/jobs` and `ps()`. Older ones leave the listing, and their
     memory goes once nothing holds them open; a job record you still
@@ -479,7 +489,11 @@ can jump to what you need instead of reading it as one wall of text:
     finished in the last minute are always kept, so whoever ran one can
     still read its output.
 
-  `0` means no limit, for either.
+  - `transcript_limit := 10000` (the default): how many lines the TUI's
+    transcript keeps, holding at most 2 MiB of text. Older lines go, as
+    in any terminal's scrollback.
+
+  `0` means no limit, for any of them.
 
 ## Language basics
 
@@ -518,6 +532,29 @@ can jump to what you need instead of reading it as one wall of text:
 
 ## Data, pipelines, and collections
 
+- **Pipes stream.** Items move through `a | b | c` one at a time, as they
+  are produced, and every stage runs at once:
+  `%tail "-f" "app.log" | where { _ | contains("ERROR") }` shows each line
+  as it's logged, and `%yes | %head` ends. `where`/`each`/`select`/`take`/
+  `skip`/`flatten`/`uniq`/`zip` pass items on; `sum`/`count`/`min`/`max`/
+  `avg`/`last` keep only a running result; `take`/`first`/`any`/`all`
+  stop the stages before them once they know enough, commands included
+  (SIGPIPE, as in any shell); `sort_by`/`group_by`/`reverse`/`join` need
+  everything first. Any other function, yours included, gets an ordinary
+  value. Whatever keeps a pipe's result (`x := ...`) collects it, so there
+  is no stream value to handle. `@web { %tail "-f" "log" } | where { ... }`
+  streams from the host. At the prompt a pipe's items are shown one
+  per line; a plain value such as `x` is shown whole.
+- **Text becomes lines in a list function:** `%ls | where { _ |
+  contains("go") }`, `cat(/local/log) | count`. Each line is a `String`,
+  so numbers need `%seq "1" "4" | each(to_int) | sum`. `lines` does the
+  same by name: `files := %ls | lines`.
+- A command in a pipe that can't start makes the whole pipe that error
+  value (`%nosuch | count ?? 0` is 0). An error part way through ends the
+  pipe and stops its commands. A nonzero exit isn't an error, and
+  `exit_code()` is the last command's.
+- `cat`, `find` and `range` also produce as they go at the start of a
+  pipe: `find(/code, "*.go") | first` stops looking after one.
 - Regex and collection builtins: `s | match(re)` (bool, matches
   anywhere — anchor with `^`/`$`), `s | capture(re)` (the first match as
   a `List` — whole match then each group, a group that didn't
@@ -543,7 +580,7 @@ can jump to what you need instead of reading it as one wall of text:
   check. `to_str(value)` turns any value into a String, the same text
   `format("{}", value)` gives — except a `%cmd`'s output (`Bytes`),
   which becomes its text, so `%hostname | to_str | trim` and
-  `%ls | to_str | trim | split("\n")` work (`format` shows `Bytes` as a
+  `%date | to_str | split(" ")` work (`format` shows `Bytes` as a
   `<N bytes>` summary). `to_int(str)`/`to_float(str)` parse a String into a number —
   otherwise there'd be no way to do arithmetic on a script's own `args`,
   which are always `String`; an unparseable input is an `ErrorVal`, not
@@ -823,9 +860,9 @@ Every mode (the interactive TUI, the plain `-repl`, a script, or
    writes into this snapshot, not into 9sh's real process environment.
 5. `/config` is bound — `~/.config/9/config/config.ky` is seeded with
    defaults (`fullscreen_programs`, `native_programs`, `history_mode`,
-   `pty_output_limit`, `finished_jobs_limit`) the first time only; an
-   existing file is never overwritten (a setting it doesn't list gets
-   its default).
+   `job_output_limit`, `finished_jobs_limit`, `transcript_limit`) the
+   first time only; an existing file is never overwritten (a setting it
+   doesn't list gets its default).
 6. `/ns` is bound — a read-only view of this namespace's own binds
    (`/ns/binds`, `/ns/binds.json`, `/ns/log`, `/ns/log.json`); see
    `binds()` and `bind_log()`.

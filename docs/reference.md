@@ -14,10 +14,10 @@ Start with the [guide](guide.md).
 - **Remote hosts**: [`dial`](#dial), [`@host`](#at-host), [`hosts_run`](#hosts-run)
 - **Running programs and jobs**: [`%cmd`](#pct-cmd), [`native_programs`](#native-programs), [`&`](#amp), [`&pty`](#amp-pty), [`wait`](#wait), [`ps`](#ps), [`attach`](#attach), [`exit_code`](#exit-code), [`cd`](#cd), [`pwd`](#pwd), [`host`](#host), [`exit`](#exit), [`quit`](#quit)
 - **Variables and environment**: [`vars`](#vars), [`unset`](#unset), [`getenv`](#getenv), [`setenv`](#setenv), [`unsetenv`](#unsetenv)
-- **Data pipelines**: [`where`](#where), [`select`](#select), [`get_field`](#get-field), [`sort_by`](#sort-by), [`group_by`](#group-by), [`each`](#each), [`take`](#take), [`first`](#first), [`last`](#last), [`count`](#count), [`skip`](#skip), [`reverse`](#reverse), [`uniq`](#uniq), [`flatten`](#flatten), [`sum`](#sum), [`min`](#min), [`max`](#max), [`avg`](#avg), [`any`](#any), [`all`](#all), [`range`](#range), [`zip`](#zip), [`keys`](#keys), [`values`](#values), [`to_json`](#to-json), [`from_json`](#from-json)
+- **Data pipelines**: [`where`](#where), [`select`](#select), [`get_field`](#get-field), [`sort_by`](#sort-by), [`group_by`](#group-by), [`each`](#each), [`take`](#take), [`first`](#first), [`last`](#last), [`count`](#count), [`skip`](#skip), [`reverse`](#reverse), [`uniq`](#uniq), [`flatten`](#flatten), [`sum`](#sum), [`min`](#min), [`max`](#max), [`avg`](#avg), [`any`](#any), [`all`](#all), [`range`](#range), [`lines`](#lines), [`zip`](#zip), [`keys`](#keys), [`values`](#values), [`to_json`](#to-json), [`from_json`](#from-json)
 - **Printing, strings and conversion**: [`echo`](#echo), [`format`](#format), [`to_str`](#to-str), [`to_int`](#to-int), [`to_float`](#to-float), [`round`](#round), [`split`](#split), [`trim`](#trim), [`replace`](#replace), [`contains`](#contains), [`join`](#join), [`len`](#len), [`repeat`](#repeat), [`pad_left`](#pad-left), [`pad_right`](#pad-right), [`upper`](#upper), [`lower`](#lower), [`starts_with`](#starts-with), [`ends_with`](#ends-with), [`index_of`](#index-of), [`match`](#match), [`capture`](#capture), [`replace_re`](#replace-re), [`format_time`](#format-time), [`humanize_time`](#humanize-time)
 - **The language**: [`operators`](#operators), [`{ ... }`](#closures), [`if`](#if), [`while`](#while), [`error`](#error), [`help`](#help)
-- **Settings**: [`fullscreen_programs`](#fullscreen-programs), [`history_mode`](#history-mode), [`pty_output_limit`](#pty-output-limit), [`finished_jobs_limit`](#finished-jobs-limit), [`source_config`](#source-config), [`reset_config`](#reset-config)
+- **Settings**: [`fullscreen_programs`](#fullscreen-programs), [`history_mode`](#history-mode), [`job_output_limit`](#job-output-limit), [`finished_jobs_limit`](#finished-jobs-limit), [`transcript_limit`](#transcript-limit), [`source_config`](#source-config), [`reset_config`](#reset-config)
 - **Interactive TUI**: [`history`](#history), [`history_delete`](#history-delete), [`history_clear`](#history-clear), [`wrap`](#wrap)
 - **[Keys in the interactive TUI](#keys-in-the-interactive-tui)**
 
@@ -113,7 +113,7 @@ One Path's real metadata (the same fields ls returns) as a single Record. dev is
 find(dir, pattern)
 ```
 
-glob's recursive sibling: walks every subdirectory beneath dir, matching pattern against each entry's base name at every depth. Returns a List of Path, both files and directories eligible.
+glob's recursive sibling: walks every subdirectory beneath dir, matching pattern against each entry's base name at every depth. Returns a List of Path, both files and directories eligible, directory by directory in name order. At the start of a pipe, matches go on as they're found, so find(/code, "*.go") | first stops looking after one.
 
 <a id="cat"></a>
 ### cat
@@ -122,7 +122,7 @@ glob's recursive sibling: walks every subdirectory beneath dir, matching pattern
 cat(path)
 ```
 
-Reads one namespace file's whole content back as a String, pipeable into split/trim/contains/etc. No checkout() round trip needed for namespace-only files (/env, /jobs).
+Reads one namespace file's whole content back as a String, pipeable into split/trim/contains/etc. No checkout() round trip needed for namespace-only files (/env, /jobs). Into a list function it goes line by line without reading the whole file first: cat(/local/big.log) | where { _ | contains("error") } | take(5).
 
 <a id="write"></a>
 ### write
@@ -290,7 +290,7 @@ External commands, background jobs, and terminals.
 %cmd arg1 arg2 ...  %/path/to/cmd ...  %(expr) arg1 arg2 ...
 ```
 
-Calls an ordinary external/legacy binary, found on PATH or named by a path (%./app, %/opt/x/bin/x; a relative path resolves against cd()'s directory, and a namespace-only path is an error). Routes through /jobs when a namespace is attached, so it shows up in session history like any job. A Path argument that only resolves in the namespace, not on the real filesystem, errors with a hint to use checkout instead of reaching the binary as a meaningless literal string. If the command's name is listed in the fullscreen_programs kyu variable (see /config/config.ky), it instead gets the real screen and keyboard directly — no job, no capture — with any namespace-only Path argument transparently checked out and written back instead of erroring; can't be backgrounded with plain & (&pty works). Inside @host { ... } a fullscreen program runs on that host instead, on a pty shown here. The command name can be computed too: %(expr) evaluates expr to a String or Path at call time first, then behaves exactly like a literal %name from there — the %-sigil counterpart to @(expr) for a job's mount point. A bareword native_programs call (no % sigil, e.g. 9ed) has no computed-name form.
+Calls an ordinary external/legacy binary, found on PATH or named by a path (%./app, %/opt/x/bin/x; a relative path resolves against cd()'s directory, and a namespace-only path is an error). Routes through /jobs when a namespace is attached, so it shows up in session history like any job. Its output is Bytes: shown as it arrives at the prompt or as a script's last statement, collected whole by x := %cmd, and in a pipe passed on while the command still runs (see |). Having enough of it stops the command, as in %yes | %head. A Path argument that only resolves in the namespace, not on the real filesystem, errors with a hint to use checkout instead of reaching the binary as a meaningless literal string. If the command's name is listed in the fullscreen_programs kyu variable (see /config/config.ky), it instead gets the real screen and keyboard directly — no job, no capture — with any namespace-only Path argument transparently checked out and written back instead of erroring; can't be backgrounded with plain & (&pty works). Inside @host { ... } a fullscreen program runs on that host instead, on a pty shown here. The command name can be computed too: %(expr) evaluates expr to a String or Path at call time first, then behaves exactly like a literal %name from there — the %-sigil counterpart to @(expr) for a job's mount point. A bareword native_programs call (no % sigil, e.g. 9ed) has no computed-name form.
 
 <a id="native-programs"></a>
 ### native_programs
@@ -308,7 +308,7 @@ A third call form, for external programs that are themselves namespace-aware (e.
 expr &
 ```
 
-Backgrounds expr as a live job record: j.status, j.ctl = "kill", j | wait. A %cmd becomes a real subprocess job; any other expression (a bare { ... } block is auto-invoked with zero arguments) becomes an in-process one instead -- status.kind says which. An in-process job's result comes back as bytes on its stdout field, the same as a %cmd's captured output; killing one is cooperative (stops at its next loop iteration or function call, not instantly) since there's no real process to signal, and unbounded recursion is separately depth-bounded so a missing base case fails cleanly rather than crashing the session. In-process jobs are local only -- backgrounding non-%cmd code inside @host{ ... } is an error. A fullscreen %cmd (see %cmd) refuses plain & -- nothing to hand the real screen to if it isn't in the foreground; &pty works.
+Backgrounds expr as a live job record: j.status, j.ctl = "kill", j | wait. A %cmd becomes a real subprocess job; any other expression (a bare { ... } block is auto-invoked with zero arguments) becomes an in-process one instead -- status.kind says which. j.stdout waits for the job to end and gives its recent output, up to job_output_limit; send it to a file to keep all of a lot (%sh "-c" "make > make.log" &). An in-process job's result comes back as bytes on its stdout field too, a pipe's items one per line, and a value too big for job_output_limit makes the job fail; killing one is cooperative (stops at its next loop iteration or function call, not instantly) since there's no real process to signal, and unbounded recursion is separately depth-bounded so a missing base case fails cleanly rather than crashing the session. In-process jobs are local only -- backgrounding non-%cmd code inside @host{ ... } is an error. A fullscreen %cmd (see %cmd) refuses plain & -- nothing to hand the real screen to if it isn't in the foreground; &pty works.
 
 <a id="amp-pty"></a>
 ### &pty
@@ -317,7 +317,7 @@ Backgrounds expr as a live job record: j.status, j.ctl = "kill", j | wait. A %cm
 %cmd args... &pty
 ```
 
-Backgrounds a %cmd on a real pseudo-terminal instead of pipes, for interactive programs: j := %bash &pty, then attach(j) to use it and Enter ~. to leave it running. stdout and stderr merge into one stream (a terminal has no separate stderr); j.stdin = "ls\n" types into it; write(j.ctl, "resize 40 120") sets its size. Works inside @host { ... }, which is how a remote session you can detach from and come back to is made. Output kept is capped by pty_output_limit. Subprocess jobs only.
+Backgrounds a %cmd on a real pseudo-terminal instead of pipes, for interactive programs: j := %bash &pty, then attach(j) to use it and Enter ~. to leave it running. stdout and stderr merge into one stream (a terminal has no separate stderr); j.stdin = "ls\n" types into it; write(j.ctl, "resize 40 120") sets its size. Works inside @host { ... }, which is how a remote session you can detach from and come back to is made. Output kept is capped by job_output_limit, like any job's. Subprocess jobs only.
 
 <a id="wait"></a>
 ### wait
@@ -516,7 +516,7 @@ Maps closure over every element, returning a new List/Table.
 ... | take(n)
 ```
 
-The first n elements.
+The first n elements. Stops whatever produces them once it has them, so %yes | take(3) ends.
 
 <a id="first"></a>
 ### first
@@ -525,7 +525,7 @@ The first n elements.
 ... | first
 ```
 
-The first element, or null if empty.
+The first element, or null if empty. Stops whatever produces the rest.
 
 <a id="last"></a>
 ### last
@@ -624,7 +624,7 @@ The mean of a numeric List/field.
 ... | any { |row| cond }
 ```
 
-True if any element matches cond.
+True if any element matches cond. Stops at the first that does.
 
 <a id="all"></a>
 ### all
@@ -633,7 +633,7 @@ True if any element matches cond.
 ... | all { |row| cond }
 ```
 
-True if every element matches cond.
+True if every element matches cond. Stops at the first that doesn't.
 
 <a id="range"></a>
 ### range
@@ -642,7 +642,16 @@ True if every element matches cond.
 range(stop)  or  range(start, stop [, step])
 ```
 
-A List of Ints, half-open like slicing: range(3) is [0, 1, 2]. A negative step counts down; a zero step or more than a million elements is an error.
+A List of Ints, half-open like slicing: range(3) is [0, 1, 2]. A negative step counts down; a zero step or more than a million elements is an error. At the start of a pipe the numbers are made as they're needed, with no limit on how many: range(1, 1000000000) | where { _ % 7 == 0 } | first.
+
+<a id="lines"></a>
+### lines
+
+```
+text | lines
+```
+
+The lines of a text (a String, or a command's Bytes) as Strings without their newlines. Every list function does this by itself when it's given text, so it's only needed to make a List of lines: files := %ls | lines.
 
 <a id="zip"></a>
 ### zip
@@ -1001,14 +1010,14 @@ history_mode := "all" | "unique"
 
 Controls how a submitted line is added to REPL recall history. "all" (the default) keeps every submission, duplicates included. "unique" removes any earlier occurrence of an identical line before appending it, so history never holds two copies of the same command and Ctrl-R search stays decluttered.
 
-<a id="pty-output-limit"></a>
-### pty_output_limit
+<a id="job-output-limit"></a>
+### job_output_limit
 
 ```
-pty_output_limit := 1048576
+job_output_limit := 1048576
 ```
 
-How many bytes of output a &pty job keeps (default 1 MiB; 0 = no limit). Older output is dropped, so a long-running terminal session (htop, a shell, on this host or as the server for a peer's @host jobs) doesn't grow without end; attach() then starts from the oldest kept byte, and the program redraws. Plain jobs always keep all their output. Takes effect at the next prompt, for running pty jobs too.
+How many bytes of its recent output /jobs keeps for each job (default 1 MiB; 0 = no limit). Older output is dropped, so a long-running job or terminal session (htop, a shell, on this host or as the server for a peer's @host jobs) doesn't grow without end. It never shortens what a command gives to a pipe or a variable: x := %cmd is always whole. j.stdout gives the kept part, and j.status.output_start is above 0 when that isn't all of it; attach() starts from the oldest kept byte, and the program redraws. Takes effect at the next prompt, for running jobs too.
 
 <a id="finished-jobs-limit"></a>
 ### finished_jobs_limit
@@ -1018,6 +1027,15 @@ finished_jobs_limit := 100
 ```
 
 How many finished jobs stay in /jobs and ps() (default 100; 0 = no limit). Older ones leave the listing, and their memory goes once nothing holds them open; a job record you still hold keeps working. Jobs finished in the last minute are always kept. Their session history lines stay.
+
+<a id="transcript-limit"></a>
+### transcript_limit
+
+```
+transcript_limit := 10000
+```
+
+How many lines the TUI's transcript keeps (default 10000; 0 = no limit). Older lines are dropped, like a terminal's scrollback; values in variables aren't touched. Whatever the number, the transcript holds at most 2 MiB of text, unless the limit is 0. Takes effect at the next prompt. TUI-only.
 
 <a id="source-config"></a>
 ### source_config

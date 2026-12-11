@@ -285,7 +285,7 @@ func parseOKNative(t *testing.T, src string, isNative func(string) bool) *ast.Pr
 
 // TestNativeCallParsesAsExternalCall is the parser half of the
 // prefix-free "native program" call form (see kyu/eval's
-// isNativeProgram, external.go's runExternalViaJob/runExternalDirect
+// isNativeProgram, external.go's startCommand/runExternalDirect
 // for how it's executed once parsed). A bareword name matching the live
 // lookup must produce the exact same *ast.ExternalCall shape %name would
 // -- deliberately, not a new AST node, so backgrounding, the fullscreen

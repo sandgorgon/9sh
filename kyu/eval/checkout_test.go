@@ -16,7 +16,7 @@ import (
 // real-world checkout scenario (a legacy tool editing an actual file),
 // plus /jobs — needed because %cmd inside a checkout closure now routes
 // through /jobs whenever a namespace is present (see external.go's
-// runExternalViaJob), matching the real cmd/9sh bootstrap shape rather
+// startCommand), matching the real cmd/9sh bootstrap shape rather
 // than a namespace with only /src bound.
 // It returns the env and the temp directory's real path for direct
 // assertions against the underlying filesystem.

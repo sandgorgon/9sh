@@ -9,7 +9,7 @@ import (
 // TestForegroundCommandStderrGoesToRegisteredSink is the regression test
 // for the real bug fixed alongside Env.SetExternalOutputSink: a
 // foreground %cmd's stderr used to be written straight to os.Stderr
-// unconditionally in runExternalViaJob, corrupting replui's TUI (which
+// unconditionally in startCommand, corrupting replui's TUI (which
 // owns the real terminal via its own diffed renderer) whenever a
 // command wrote to stderr. With a sink registered, that content must go
 // to the sink instead.

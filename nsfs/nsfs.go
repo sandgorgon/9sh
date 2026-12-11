@@ -120,7 +120,7 @@ func (f *bindsRoot) Read(ctx context.Context, offset int64, p []byte) (int, erro
 			Uid: User, Gid: User, Muid: User,
 		})
 	}
-	return server.MarshalDir(entries, offset, p)
+	return server.MarshalDirVersion(entries, offset, p, server.UnixFromContext(ctx))
 }
 
 type bindsFile struct {

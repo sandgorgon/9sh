@@ -172,7 +172,7 @@ func dialUnix(ctx context.Context, path string) (*Conn, error) {
 	if err != nil {
 		return nil, fmt.Errorf("remote: dial %s: %w", path, err)
 	}
-	c, err := client.NewClient(rawConn)
+	c, err := client.NewClient(rawConn, client.WithUnixExtensions())
 	if err != nil {
 		rawConn.Close()
 		return nil, err
@@ -220,7 +220,7 @@ func dialTCPOpts(ctx context.Context, id *auth.Identity, knownPeersPath string, 
 		return nil, fmt.Errorf("remote: %s: %w", addr, err)
 	}
 
-	c, err := client.NewClient(tlsConn)
+	c, err := client.NewClient(tlsConn, client.WithUnixExtensions())
 	if err != nil {
 		tlsConn.Close()
 		return nil, err

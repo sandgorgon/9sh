@@ -132,7 +132,7 @@ func (f *rootFile) Read(ctx context.Context, offset int64, p []byte) (int, error
 			Uid: sysUser, Gid: sysUser, Muid: sysUser,
 		})
 	}
-	return server.MarshalDir(entries, offset, p)
+	return server.MarshalDirVersion(entries, offset, p, server.UnixFromContext(ctx))
 }
 
 func (f *rootFile) Write(ctx context.Context, offset int64, p []byte) (int, error) {
@@ -273,7 +273,7 @@ func (f *jobDirFile) Read(ctx context.Context, offset int64, p []byte) (int, err
 			Mode: mode, Name: name, Uid: sysUser, Gid: sysUser, Muid: sysUser,
 		}
 	}
-	return server.MarshalDir(entries, offset, p)
+	return server.MarshalDirVersion(entries, offset, p, server.UnixFromContext(ctx))
 }
 
 func (f *jobDirFile) Write(ctx context.Context, offset int64, p []byte) (int, error) {

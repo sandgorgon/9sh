@@ -24,6 +24,10 @@ mostly works, and reports from real Mac hardware are welcome.
   CHANGELOG's `[Unreleased]` section and sets the version in the
   README's Status section, then an annotated tag `vX.Y.Z` on `master`,
   which builds the binaries and publishes the release.
+- To try a big change on real machines first, tag a release candidate,
+  `vX.Y.Z-rc.N`, on any branch. It is built and published the same way,
+  but as a pre-release: the last full release stays the latest for everyone
+  else. It needs no "Prepare" pull request.
 
 <!-- 9-release-policy:start (the same text is in every 9-family CONTRIBUTING; edit all of them together) -->
 ## When to release

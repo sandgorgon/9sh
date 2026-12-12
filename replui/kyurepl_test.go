@@ -1159,7 +1159,7 @@ func TestKyuReplCtrlCCopiesAllText(t *testing.T) {
 // (see busy's own doc comment) routes Ctrl+C to Env.InterruptHandler
 // instead of the clipboard-copy binding TestKyuReplCtrlCCopiesAllText
 // exercises above -- the actual fix for the TUI's Ctrl+C freeze. A real
-// foreground %cmd's interrupt handler is wired by runExternalViaJob/
+// foreground %cmd's interrupt handler is wired by startCommand/
 // runExternalDirect, not simulated here -- see
 // TestCtrlCInterruptsRunningForegroundCommand in model_test.go for the
 // real-subprocess end-to-end version of this.
@@ -1714,7 +1714,8 @@ func TestEchoGoesToTheTranscript(t *testing.T) {
 	before := len(w.lines)
 	res := w.evaluate("echo(\"one\")\necho()\necho(\"two\", 2)\n\"value\"")
 	var got []string
-	for _, ln := range res.lines {
+	w.showOutput()
+	for _, ln := range w.lines[before:] {
 		got = append(got, ln.text)
 	}
 	if want := []string{"one", "", "two 2", "value"}; strings.Join(got, "|") != strings.Join(want, "|") {

@@ -7,15 +7,16 @@ import (
 	"github.com/sandgorgon/9sh/kyu/value"
 )
 
-// maxRangeLen bounds range(): it materializes a List, so an accidental
-// range(1000000000) would otherwise eat all memory before failing.
+// maxRangeLen bounds a range() that is kept as a List, so an accidental
+// range(1000000000) fails instead of eating all memory. One at the start
+// of a pipe has no limit: its numbers are made as they're asked for.
 const maxRangeLen = 1_000_000
 
-// biRange implements range(n), range(start, stop) and range(start, stop,
-// step): a List of Ints, half-open like slicing (range(3) is [0, 1, 2]).
-// A negative step counts down; a zero step is an error, as is a result
-// longer than maxRangeLen. It takes no piped input.
-func biRange(args []value.Value) (value.Value, error) {
+// rangeArgs reads range(n), range(start, stop) and range(start, stop,
+// step) into a function giving the next Int: half-open like slicing
+// (range(3) is 0, 1, 2). A negative step counts down; a zero step is an
+// error.
+func rangeArgs(args []value.Value) (next func() (value.Value, bool, error), err error) {
 	if len(args) < 1 || len(args) > 3 {
 		return nil, fmt.Errorf("range: expected 1 to 3 arguments (stop | start, stop [, step]), got %d", len(args))
 	}
@@ -39,38 +40,45 @@ func biRange(args []value.Value) (value.Value, error) {
 	if step == 0 {
 		return nil, fmt.Errorf("range: step cannot be 0")
 	}
+	i := start
+	return func() (value.Value, bool, error) {
+		if (step > 0 && i >= stop) || (step < 0 && i <= stop) {
+			return nil, false, nil
+		}
+		v := i
+		i += step
+		if (step > 0) != (i > v) { // past the largest int
+			i = stop
+		}
+		return value.Int(v), true, nil
+	}, nil
+}
+
+// biRange is range() as a List of Ints. It takes no piped input.
+func biRange(args []value.Value) (value.Value, error) {
+	next, err := rangeArgs(args)
+	if err != nil {
+		return nil, err
+	}
 	var out []value.Value
-	for i := start; (step > 0 && i < stop) || (step < 0 && i > stop); i += step {
+	for {
+		v, ok, _ := next()
+		if !ok {
+			return value.NewList(out), nil
+		}
 		if len(out) >= maxRangeLen {
 			return nil, fmt.Errorf("range: more than %d elements", maxRangeLen)
 		}
-		out = append(out, value.Int(i))
+		out = append(out, v)
 	}
-	return value.NewList(out), nil
 }
 
-// biZip implements `xs | zip(ys)`: a List of two-element Lists pairing
-// elements by position, stopping at the shorter input. Like every
-// builtin the piped value arrives last, so xs is args[1] and ys args[0];
-// pairs come out as [x, y], matching how the pipe reads.
-func biZip(args []value.Value) (value.Value, error) {
-	if len(args) != 2 {
-		return nil, fmt.Errorf("zip: expected 2 lists (the piped input and one argument), got %d arguments", len(args))
+func rangeSource(p *pipeline, args []value.Value) (value.Value, error) {
+	next, err := rangeArgs(args)
+	if err != nil {
+		return nil, err
 	}
-	b, ok := args[0].(*value.List)
-	if !ok {
-		return nil, fmt.Errorf("zip: expected a list, got %s", args[0].Kind())
-	}
-	a, ok := args[1].(*value.List)
-	if !ok {
-		return nil, fmt.Errorf("zip: expected a list, got %s", args[1].Kind())
-	}
-	n := min(len(a.Elems), len(b.Elems))
-	out := make([]value.Value, n)
-	for i := 0; i < n; i++ {
-		out[i] = value.NewList([]value.Value{a.Elems[i], b.Elems[i]})
-	}
-	return value.NewList(out), nil
+	return p.source(next), nil
 }
 
 // recordArg is the shared front end for keys/values: exactly one Record.

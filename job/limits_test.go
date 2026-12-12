@@ -119,7 +119,7 @@ func listedIDs(mgr *Manager) []int {
 
 func TestFinishedJobsPrunedPastLimitAfterGrace(t *testing.T) {
 	mgr := NewManager()
-	mgr.SetLimits(DefaultPtyOutputLimit, 2)
+	mgr.SetLimits(DefaultOutputLimit, 2)
 	var jobs []*Job
 	for range 5 {
 		jobs = append(jobs, finishInproc(t, mgr))
@@ -146,7 +146,7 @@ func TestFinishedJobsPrunedPastLimitAfterGrace(t *testing.T) {
 
 func TestFinishedJobsLimitZeroKeepsAll(t *testing.T) {
 	mgr := NewManager()
-	mgr.SetLimits(DefaultPtyOutputLimit, 0)
+	mgr.SetLimits(DefaultOutputLimit, 0)
 	for range 4 {
 		finishInproc(t, mgr)
 	}
@@ -160,7 +160,7 @@ func TestFinishedJobsLimitZeroKeepsAll(t *testing.T) {
 // Running and pending jobs are never pruned, however many there are.
 func TestPruneLeavesUnfinishedJobs(t *testing.T) {
 	mgr := NewManager()
-	mgr.SetLimits(DefaultPtyOutputLimit, 1)
+	mgr.SetLimits(DefaultOutputLimit, 1)
 	pending := mgr.AllocSubprocess()
 	for range 3 {
 		finishInproc(t, mgr)
@@ -202,20 +202,15 @@ func startNoisyJob(t *testing.T, mgr *Manager, usePty bool, n int) *Job {
 	return j
 }
 
-func TestPtyJobOutputIsCappedPlainJobIsNot(t *testing.T) {
+func TestEveryJobKeepsOnlyRecentOutput(t *testing.T) {
 	mgr := NewManager()
 	mgr.SetLimits(8192, 0)
-
-	ptyJob := startNoisyJob(t, mgr, true, 100000)
-	defer ptyJob.Ctl("kill")
-	if st := ptyJob.Status(); st.OutputStart == 0 {
-		t.Fatal("pty job printed 100000 bytes with an 8192 limit but dropped nothing")
-	}
-
-	plain := startNoisyJob(t, mgr, false, 100000)
-	defer plain.Ctl("kill")
-	if st := plain.Status(); st.OutputStart != 0 {
-		t.Fatalf("plain job dropped output (output_start %d); plain jobs must keep all of it", st.OutputStart)
+	for _, usePty := range []bool{true, false} {
+		j := startNoisyJob(t, mgr, usePty, 100000)
+		defer j.Ctl("kill")
+		if st := j.Status(); st.OutputStart == 0 {
+			t.Fatalf("pty %v: printed 100000 bytes with an 8192 limit but dropped nothing", usePty)
+		}
 	}
 }
 

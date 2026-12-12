@@ -12,7 +12,6 @@ import (
 	"strings"
 
 	"github.com/sandgorgon/9p/ns"
-	"github.com/sandgorgon/9sh/kyu/token"
 	"github.com/sandgorgon/9sh/kyu/value"
 	"github.com/sandgorgon/9sh/remote"
 )
@@ -38,15 +37,9 @@ var builtins map[string]BuiltinFn
 
 func init() {
 	builtins = map[string]BuiltinFn{
-		"where":         biWhere,
-		"select":        biSelect,
 		"get_field":     biGetField,
 		"sort_by":       biSortBy,
 		"group_by":      biGroupBy,
-		"each":          biEach,
-		"take":          biTake,
-		"first":         biFirst,
-		"count":         biCount,
 		"error":         biError,
 		"wait":          biWait,
 		"dir":           biDir,
@@ -54,18 +47,8 @@ func init() {
 		"join_path":     biJoinPath,
 		"path":          biPath,
 		"help":          biHelp,
-		"last":          biLast,
-		"skip":          biSkip,
 		"reverse":       biReverse,
-		"uniq":          biUniq,
-		"flatten":       biFlatten,
 		"join":          biJoin,
-		"sum":           biSum,
-		"min":           biMin,
-		"max":           biMax,
-		"avg":           biAvg,
-		"any":           biAny,
-		"all":           biAll,
 		"to_json":       biToJSON,
 		"from_json":     biFromJSON,
 		"split":         biSplit,
@@ -75,7 +58,6 @@ func init() {
 		"match":         biMatch,
 		"capture":       biCapture,
 		"range":         biRange,
-		"zip":           biZip,
 		"keys":          biKeys,
 		"values":        biValues,
 		"contains":      biContains,
@@ -95,6 +77,10 @@ func init() {
 		"round":         biRound,
 		"format_time":   biFormatTime,
 		"humanize_time": biHumanizeTime,
+	}
+	streamFns = newStreamFns()
+	for name, fn := range streamFns {
+		builtins[name] = plainFn(name, fn)
 	}
 }
 
@@ -262,68 +248,13 @@ func lastAsList(args []value.Value, fnName string) (*value.List, []value.Value, 
 	}
 	input := args[len(args)-1]
 	rest := args[:len(args)-1]
-	lst, ok := input.(*value.List)
-	if !ok {
-		return nil, nil, fmt.Errorf("%s: expected a list/table input, got %s", fnName, input.Kind())
+	switch in := input.(type) {
+	case *value.List:
+		return in, rest, nil
+	case value.String, value.Bytes:
+		return value.NewList(textLines(in)), rest, nil
 	}
-	return lst, rest, nil
-}
-
-func biWhere(args []value.Value) (value.Value, error) {
-	lst, rest, err := lastAsList(args, "where")
-	if err != nil {
-		return nil, err
-	}
-	if len(rest) != 1 {
-		return nil, fmt.Errorf("where: expected 1 predicate argument, got %d", len(rest))
-	}
-	pred := rest[0]
-	var out []value.Value
-	for _, row := range lst.Elems {
-		res, err := call(pred, []value.Value{row})
-		if err != nil {
-			return nil, err
-		}
-		if value.Truthy(res) {
-			out = append(out, row)
-		}
-	}
-	return value.NewList(out), nil
-}
-
-func biSelect(args []value.Value) (value.Value, error) {
-	lst, rest, err := lastAsList(args, "select")
-	if err != nil {
-		return nil, err
-	}
-	if len(rest) == 0 {
-		return nil, fmt.Errorf("select: expected at least 1 field name argument")
-	}
-	fields := make([]string, len(rest))
-	for i, a := range rest {
-		s, ok := a.(value.String)
-		if !ok {
-			return nil, fmt.Errorf("select: field name argument %d must be a string, got %s", i, a.Kind())
-		}
-		fields[i] = string(s)
-	}
-	out := make([]value.Value, len(lst.Elems))
-	for i, row := range lst.Elems {
-		rec, ok := row.(*value.Record)
-		if !ok {
-			return nil, fmt.Errorf("select: row %d is a %s, not a record", i, row.Kind())
-		}
-		projected := value.NewRecord()
-		for _, f := range fields {
-			v, ok := rec.Get(f)
-			if !ok {
-				return nil, fmt.Errorf("select: row %d has no field %q", i, f)
-			}
-			projected.Set(f, v)
-		}
-		out[i] = projected
-	}
-	return value.NewList(out), nil
+	return nil, nil, fmt.Errorf("%s: expected a list/table input, got %s", fnName, input.Kind())
 }
 
 // biGetField implements `get_field(name, record)`: the dynamic
@@ -487,71 +418,6 @@ func biGroupBy(args []value.Value) (value.Value, error) {
 	return value.NewList(out), nil
 }
 
-func biEach(args []value.Value) (value.Value, error) {
-	lst, rest, err := lastAsList(args, "each")
-	if err != nil {
-		return nil, err
-	}
-	if len(rest) != 1 {
-		return nil, fmt.Errorf("each: expected 1 closure argument, got %d", len(rest))
-	}
-	fn := rest[0]
-	out := make([]value.Value, len(lst.Elems))
-	for i, row := range lst.Elems {
-		v, err := call(fn, []value.Value{row})
-		if err != nil {
-			return nil, err
-		}
-		out[i] = v
-	}
-	return value.NewList(out), nil
-}
-
-func biTake(args []value.Value) (value.Value, error) {
-	lst, rest, err := lastAsList(args, "take")
-	if err != nil {
-		return nil, err
-	}
-	if len(rest) != 1 {
-		return nil, fmt.Errorf("take: expected 1 count argument, got %d", len(rest))
-	}
-	n, ok := rest[0].(value.Int)
-	if !ok {
-		return nil, fmt.Errorf("take: count argument must be an int, got %s", rest[0].Kind())
-	}
-	if n < 0 {
-		return nil, fmt.Errorf("take: count must be >= 0, got %d", n)
-	}
-	end := min(int(n), len(lst.Elems))
-	out := append([]value.Value(nil), lst.Elems[:end]...)
-	return value.NewList(out), nil
-}
-
-func biFirst(args []value.Value) (value.Value, error) {
-	lst, rest, err := lastAsList(args, "first")
-	if err != nil {
-		return nil, err
-	}
-	if len(rest) != 0 {
-		return nil, fmt.Errorf("first: expected no arguments besides input, got %d", len(rest))
-	}
-	if len(lst.Elems) == 0 {
-		return value.Null{}, nil
-	}
-	return lst.Elems[0], nil
-}
-
-func biCount(args []value.Value) (value.Value, error) {
-	lst, rest, err := lastAsList(args, "count")
-	if err != nil {
-		return nil, err
-	}
-	if len(rest) != 0 {
-		return nil, fmt.Errorf("count: expected no arguments besides input, got %d", len(rest))
-	}
-	return value.Int(len(lst.Elems)), nil
-}
-
 func biError(args []value.Value) (value.Value, error) {
 	if len(args) != 1 {
 		return nil, fmt.Errorf("error: expected exactly 1 message argument, got %d", len(args))
@@ -583,53 +449,6 @@ func biWait(args []value.Value) (value.Value, error) {
 	return v, nil
 }
 
-func biLast(args []value.Value) (value.Value, error) {
-	lst, rest, err := lastAsList(args, "last")
-	if err != nil {
-		return nil, err
-	}
-	switch len(rest) {
-	case 0:
-		if len(lst.Elems) == 0 {
-			return value.Null{}, nil
-		}
-		return lst.Elems[len(lst.Elems)-1], nil
-	case 1:
-		n, ok := rest[0].(value.Int)
-		if !ok {
-			return nil, fmt.Errorf("last: count argument must be an int, got %s", rest[0].Kind())
-		}
-		if n < 0 {
-			return nil, fmt.Errorf("last: count must be >= 0, got %d", n)
-		}
-		start := max(len(lst.Elems)-int(n), 0)
-		out := append([]value.Value(nil), lst.Elems[start:]...)
-		return value.NewList(out), nil
-	default:
-		return nil, fmt.Errorf("last: expected 0 or 1 count argument, got %d", len(rest))
-	}
-}
-
-func biSkip(args []value.Value) (value.Value, error) {
-	lst, rest, err := lastAsList(args, "skip")
-	if err != nil {
-		return nil, err
-	}
-	if len(rest) != 1 {
-		return nil, fmt.Errorf("skip: expected 1 count argument, got %d", len(rest))
-	}
-	n, ok := rest[0].(value.Int)
-	if !ok {
-		return nil, fmt.Errorf("skip: count argument must be an int, got %s", rest[0].Kind())
-	}
-	if n < 0 {
-		return nil, fmt.Errorf("skip: count must be >= 0, got %d", n)
-	}
-	start := min(int(n), len(lst.Elems))
-	out := append([]value.Value(nil), lst.Elems[start:]...)
-	return value.NewList(out), nil
-}
-
 func biReverse(args []value.Value) (value.Value, error) {
 	lst, rest, err := lastAsList(args, "reverse")
 	if err != nil {
@@ -641,56 +460,6 @@ func biReverse(args []value.Value) (value.Value, error) {
 	out := make([]value.Value, len(lst.Elems))
 	for i, e := range lst.Elems {
 		out[len(out)-1-i] = e
-	}
-	return value.NewList(out), nil
-}
-
-// biUniq drops duplicates (value.Equal), keeping first-occurrence order
-// — O(n²), the same style group_by already uses for its own key
-// deduplication, not a new complexity tradeoff.
-func biUniq(args []value.Value) (value.Value, error) {
-	lst, rest, err := lastAsList(args, "uniq")
-	if err != nil {
-		return nil, err
-	}
-	if len(rest) != 0 {
-		return nil, fmt.Errorf("uniq: expected no arguments besides input, got %d", len(rest))
-	}
-	var out []value.Value
-	for _, e := range lst.Elems {
-		dup := false
-		for _, seen := range out {
-			if value.Equal(seen, e) {
-				dup = true
-				break
-			}
-		}
-		if !dup {
-			out = append(out, e)
-		}
-	}
-	return value.NewList(out), nil
-}
-
-// biFlatten splices one level of nested Lists into the outer list;
-// anything else passes through unchanged. Not recursive — a List
-// nested two levels deep still comes out one level deep, matching a
-// typical shell's "flatten" rather than a full deep-flatten.
-func biFlatten(args []value.Value) (value.Value, error) {
-	lst, rest, err := lastAsList(args, "flatten")
-	if err != nil {
-		return nil, err
-	}
-	if len(rest) != 0 {
-		return nil, fmt.Errorf("flatten: expected no arguments besides input, got %d", len(rest))
-	}
-	var out []value.Value
-	for _, e := range lst.Elems {
-		if inner, ok := e.(*value.List); ok {
-			out = append(out, inner.Elems...)
-		} else {
-			out = append(out, e)
-		}
 	}
 	return value.NewList(out), nil
 }
@@ -716,147 +485,6 @@ func biJoin(args []value.Value) (value.Value, error) {
 		parts[i] = e.String()
 	}
 	return value.String(strings.Join(parts, string(sep))), nil
-}
-
-// biSum folds evalArith(PLUS, ...) over the list, so it promotes
-// Int->Float exactly the way kyu's own `+` operator already does — not
-// a separate numeric-coercion rule invented just for sum/avg.
-func biSum(args []value.Value) (value.Value, error) {
-	lst, rest, err := lastAsList(args, "sum")
-	if err != nil {
-		return nil, err
-	}
-	if len(rest) != 0 {
-		return nil, fmt.Errorf("sum: expected no arguments besides input, got %d", len(rest))
-	}
-	var acc value.Value = value.Int(0)
-	for i, e := range lst.Elems {
-		acc, err = evalArith(token.PLUS, acc, e)
-		if err != nil {
-			return nil, fmt.Errorf("sum: element %d: %w", i, err)
-		}
-	}
-	return acc, nil
-}
-
-func biMin(args []value.Value) (value.Value, error) {
-	lst, rest, err := lastAsList(args, "min")
-	if err != nil {
-		return nil, err
-	}
-	if len(rest) != 0 {
-		return nil, fmt.Errorf("min: expected no arguments besides input, got %d", len(rest))
-	}
-	if len(lst.Elems) == 0 {
-		return value.Null{}, nil
-	}
-	best := lst.Elems[0]
-	for _, e := range lst.Elems[1:] {
-		c, err := value.Compare(e, best)
-		if err != nil {
-			return nil, fmt.Errorf("min: %w", err)
-		}
-		if c < 0 {
-			best = e
-		}
-	}
-	return best, nil
-}
-
-func biMax(args []value.Value) (value.Value, error) {
-	lst, rest, err := lastAsList(args, "max")
-	if err != nil {
-		return nil, err
-	}
-	if len(rest) != 0 {
-		return nil, fmt.Errorf("max: expected no arguments besides input, got %d", len(rest))
-	}
-	if len(lst.Elems) == 0 {
-		return value.Null{}, nil
-	}
-	best := lst.Elems[0]
-	for _, e := range lst.Elems[1:] {
-		c, err := value.Compare(e, best)
-		if err != nil {
-			return nil, fmt.Errorf("max: %w", err)
-		}
-		if c > 0 {
-			best = e
-		}
-	}
-	return best, nil
-}
-
-// biAvg always returns a Float, even for an all-Int list (1+2)/2 should
-// be 1.5, not 1 via integer division) — errors on an empty list rather
-// than silently returning 0, which could be mistaken for a real average.
-func biAvg(args []value.Value) (value.Value, error) {
-	lst, rest, err := lastAsList(args, "avg")
-	if err != nil {
-		return nil, err
-	}
-	if len(rest) != 0 {
-		return nil, fmt.Errorf("avg: expected no arguments besides input, got %d", len(rest))
-	}
-	if len(lst.Elems) == 0 {
-		return nil, fmt.Errorf("avg: empty list")
-	}
-	var acc value.Value = value.Int(0)
-	for i, e := range lst.Elems {
-		acc, err = evalArith(token.PLUS, acc, e)
-		if err != nil {
-			return nil, fmt.Errorf("avg: element %d: %w", i, err)
-		}
-	}
-	sum, ok := toFloat(acc)
-	if !ok {
-		return nil, fmt.Errorf("avg: cannot convert sum to float")
-	}
-	return value.Float(sum / float64(len(lst.Elems))), nil
-}
-
-func biAny(args []value.Value) (value.Value, error) {
-	lst, rest, err := lastAsList(args, "any")
-	if err != nil {
-		return nil, err
-	}
-	if len(rest) != 1 {
-		return nil, fmt.Errorf("any: expected 1 predicate argument, got %d", len(rest))
-	}
-	pred := rest[0]
-	for _, row := range lst.Elems {
-		res, err := call(pred, []value.Value{row})
-		if err != nil {
-			return nil, err
-		}
-		if value.Truthy(res) {
-			return value.Bool(true), nil
-		}
-	}
-	return value.Bool(false), nil
-}
-
-// biAll is vacuously true for an empty list, the standard convention
-// (there's no element that fails the predicate).
-func biAll(args []value.Value) (value.Value, error) {
-	lst, rest, err := lastAsList(args, "all")
-	if err != nil {
-		return nil, err
-	}
-	if len(rest) != 1 {
-		return nil, fmt.Errorf("all: expected 1 predicate argument, got %d", len(rest))
-	}
-	pred := rest[0]
-	for _, row := range lst.Elems {
-		res, err := call(pred, []value.Value{row})
-		if err != nil {
-			return nil, err
-		}
-		if !value.Truthy(res) {
-			return value.Bool(false), nil
-		}
-	}
-	return value.Bool(true), nil
 }
 
 func biToJSON(args []value.Value) (value.Value, error) {

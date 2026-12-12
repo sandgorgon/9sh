@@ -21,8 +21,9 @@ func NewGlobalEnv(namespace *ns.Namespace) *Env {
 	env := NewEnv(nil)
 	env.ns.Store(namespace)
 	for name, fn := range builtins {
-		env.Define(name, &Builtin{Name: name, Fn: fn})
+		env.Define(name, &Builtin{Name: name, Fn: fn, Stream: streamFns[name]})
 	}
+	env.Define("range", &Builtin{Name: "range", Fn: biRange, Source: rangeSource})
 	// checkout needs the namespace itself (to materialize/write back a
 	// real subtree), which a plain BuiltinFn has no access to — captured
 	// here rather than widening every other builtin's signature for
@@ -103,6 +104,8 @@ func NewGlobalEnv(namespace *ns.Namespace) *Env {
 	// as glob/checkout above. See find.go's biFind doc comment.
 	env.Define("find", &Builtin{Name: "find", Fn: func(args []value.Value) (value.Value, error) {
 		return biFind(env, args)
+	}, Source: func(p *pipeline, args []value.Value) (value.Value, error) {
+		return findSource(env, p, args)
 	}})
 	// cat/cp need the calling Env's namespace — same closure-capture
 	// shape as glob/checkout above. See cat.go's biCat, cp.go's biCp doc
@@ -114,6 +117,8 @@ func NewGlobalEnv(namespace *ns.Namespace) *Env {
 	}})
 	env.Define("cat", &Builtin{Name: "cat", Fn: func(args []value.Value) (value.Value, error) {
 		return biCat(env, args)
+	}, Source: func(p *pipeline, args []value.Value) (value.Value, error) {
+		return catSource(env, p, args)
 	}})
 	env.Define("write", &Builtin{Name: "write", Fn: func(args []value.Value) (value.Value, error) {
 		return biWrite(env, args)
@@ -209,11 +214,19 @@ func NewGlobalEnv(namespace *ns.Namespace) *Env {
 
 // Eval runs a full program and returns the value of its last statement.
 func Eval(prog *ast.Program, env *Env) (value.Value, error) {
-	defer syncJobLimits(env)
-	return evalBlock(prog.Stmts, env)
+	return EvalTo(prog, env, nil)
 }
 
-// syncJobLimits hands pty_output_limit and finished_jobs_limit to the
+// EvalTo is Eval for a caller that shows the result. When the last
+// statement is a pipe or a command, what it produces goes to out as it
+// is produced, nothing of it is kept, and the returned value is Null.
+// Any other result is returned, as from Eval.
+func EvalTo(prog *ast.Program, env *Env, out Output) (value.Value, error) {
+	defer syncJobLimits(env)
+	return evalBlockTo(prog.Stmts, env, out)
+}
+
+// syncJobLimits hands job_output_limit and finished_jobs_limit to the
 // local job manager (job.Manager.SetLimits). It runs after every
 // top-level evaluation — config.ky, startup files, each prompt line, a
 // script — on the evaluating goroutine, which is the only place kyu
@@ -231,9 +244,20 @@ func syncJobLimits(env *Env) {
 		return
 	}
 	mgr.SetLimits(
-		intSetting(env, "pty_output_limit", job.DefaultPtyOutputLimit),
+		intSetting(env, "job_output_limit", job.DefaultOutputLimit),
 		intSetting(env, "finished_jobs_limit", job.DefaultFinishedLimit),
 	)
+}
+
+// DefaultTranscriptLimit is transcript_limit's default: as many lines as
+// a full-screen program's own scrollback keeps.
+const DefaultTranscriptLimit = 10000
+
+// TranscriptLimit reads transcript_limit: how many lines the TUI's
+// transcript keeps, 0 for no limit. Like the job limits, unset or
+// unusable means the default.
+func TranscriptLimit(env *Env) int {
+	return intSetting(env, "transcript_limit", DefaultTranscriptLimit)
 }
 
 func intSetting(env *Env, name string, def int) int {
@@ -249,9 +273,26 @@ func intSetting(env *Env, name string, def int) int {
 }
 
 func evalBlock(stmts []ast.Stmt, env *Env) (value.Value, error) {
+	return evalBlockTo(stmts, env, nil)
+}
+
+// evalBlockTo runs stmts. The last one's value is the block's, and goes
+// to out if there is one; see evalTo. Nothing uses the value of those
+// before it, so a pipe there runs without being kept.
+func evalBlockTo(stmts []ast.Stmt, env *Env, out Output) (value.Value, error) {
 	var result value.Value = value.Null{}
-	for _, s := range stmts {
-		v, err := evalStmt(s, env)
+	for i, s := range stmts {
+		to := out
+		if i < len(stmts)-1 {
+			to = discard{}
+		}
+		var v value.Value
+		var err error
+		if st, ok := s.(*ast.ExprStmt); ok {
+			v, err = evalTo(st.X, env, to)
+		} else {
+			v, err = evalStmt(s, env)
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -310,6 +351,56 @@ func evalAssign(st *ast.AssignStmt, env *Env) (value.Value, error) {
 	return value.Null{}, nil
 }
 
+// evalTo evaluates e for someone who wants its result shown (or
+// dropped) rather than kept. A pipe's or a command's output goes to out
+// piece by piece, and the result is then Null. So does that of whatever
+// runs a block and gives its last value: a pipe inside `@host { ... }`
+// is shown live too. Any other value is returned, for the caller to
+// deal with. A nil out is evalExpr.
+func evalTo(e ast.Expr, env *Env, out Output) (value.Value, error) {
+	if out == nil {
+		return evalExpr(e, env)
+	}
+	switch x := e.(type) {
+	case *ast.PipeExpr, *ast.ExternalCall:
+		p := newPipeline(env)
+		defer p.close()
+		v, err := evalStage(p, x, env)
+		if err != nil {
+			return nil, err
+		}
+		_, isPipe := x.(*ast.PipeExpr)
+		_, isStream := v.(*stream)
+		_, isList := v.(*value.List)
+		if isStream || (isPipe && isList) {
+			return value.Null{}, p.run(v, out)
+		}
+		return v, nil
+	case *ast.ErrCheck:
+		v, err := evalTo(x.X, env, out)
+		if err != nil {
+			return nil, err
+		}
+		return escalate(v)
+	case *ast.IfExpr:
+		return evalIf(x, env, out)
+	case *ast.AtHost:
+		return evalAtHost(x, env, out)
+	case *ast.InNS:
+		return evalInNS(x, env, out)
+	case *ast.Call:
+		fn, args, err := evalCallee(x, env)
+		if err != nil {
+			return nil, err
+		}
+		if c, ok := fn.(*ClosureVal); ok {
+			return callClosureTo(c, args, out)
+		}
+		return call(fn, args)
+	}
+	return evalExpr(e, env)
+}
+
 func evalExpr(e ast.Expr, env *Env) (value.Value, error) {
 	switch x := e.(type) {
 	case *ast.IntLit:
@@ -344,10 +435,14 @@ func evalExpr(e ast.Expr, env *Env) (value.Value, error) {
 		return evalFieldAccess(x, env)
 	case *ast.Call:
 		return evalCall(x, env)
-	case *ast.ExternalCall:
-		return runExternal(x, nil, env)
-	case *ast.PipeExpr:
-		return evalPipeExpr(x, env)
+	case *ast.ExternalCall, *ast.PipeExpr:
+		p := newPipeline(env)
+		defer p.close()
+		v, err := evalStage(p, x, env)
+		if err != nil {
+			return nil, err
+		}
+		return p.collect(v)
 	case *ast.BinaryExpr:
 		return evalBinary(x, env)
 	case *ast.UnaryExpr:
@@ -355,7 +450,7 @@ func evalExpr(e ast.Expr, env *Env) (value.Value, error) {
 	case *ast.ErrCheck:
 		return evalErrCheck(x, env)
 	case *ast.IfExpr:
-		return evalIf(x, env)
+		return evalIf(x, env, nil)
 	case *ast.WhileExpr:
 		return evalWhile(x, env)
 	case *ast.BreakExpr:
@@ -363,9 +458,9 @@ func evalExpr(e ast.Expr, env *Env) (value.Value, error) {
 	case *ast.ContinueExpr:
 		return nil, continueSignal{}
 	case *ast.AtHost:
-		return evalAtHost(x, env)
+		return evalAtHost(x, env, nil)
 	case *ast.InNS:
-		return evalInNS(x, env)
+		return evalInNS(x, env, nil)
 	case *ast.Background:
 		return evalBackground(x, env)
 	default:
@@ -426,59 +521,111 @@ func evalArgs(args []ast.Expr, env *Env) ([]value.Value, error) {
 }
 
 func evalCall(x *ast.Call, env *Env) (value.Value, error) {
-	fnVal, err := evalExpr(x.Fn, env)
+	fn, args, err := evalCallee(x, env)
 	if err != nil {
 		return nil, err
 	}
-	args, err := evalArgs(x.Args, env)
-	if err != nil {
-		return nil, err
-	}
-	return call(fnVal, args)
+	return call(fn, args)
 }
 
-// evalPipeExpr evaluates `left | right`: left is computed once, then
-// appended as the final argument to right's call — `t | where(p)` runs
-// where(p, t). An ExternalCall right-hand side gets left rendered to text
-// (or passed through raw if it's already Bytes/String) as its stdin.
-func evalPipeExpr(x *ast.PipeExpr, env *Env) (value.Value, error) {
-	leftVal, err := evalExpr(x.Left, env)
-	if err != nil {
-		return nil, err
+func evalCallee(x *ast.Call, env *Env) (fn value.Value, args []value.Value, err error) {
+	if fn, err = evalExpr(x.Fn, env); err != nil {
+		return nil, nil, err
 	}
-	switch r := x.Right.(type) {
+	args, err = evalArgs(x.Args, env)
+	return fn, args, err
+}
+
+// evalStage evaluates e as part of the pipe p. The result may be a
+// *stream, which only p's own stages and whoever runs p may see.
+func evalStage(p *pipeline, e ast.Expr, env *Env) (value.Value, error) {
+	switch x := e.(type) {
 	case *ast.ExternalCall:
-		return runExternal(r, leftVal, env)
+		return runExternal(p, x, nil, env)
+	case *ast.AtHost:
+		return atHostStage(p, x, env)
+	case *ast.PipeExpr:
+		in, err := evalStage(p, x.Left, env)
+		if err != nil {
+			return nil, err
+		}
+		return evalPipeInto(p, in, x.Right, env)
+	case *ast.ErrCheck:
+		v, err := evalStage(p, x.X, env)
+		if err != nil {
+			return nil, err
+		}
+		return escalate(v)
 	case *ast.Call:
-		fnVal, err := evalExpr(r.Fn, env)
+		fn, args, err := evalCallee(x, env)
 		if err != nil {
 			return nil, err
 		}
-		args, err := evalArgs(r.Args, env)
-		if err != nil {
-			return nil, err
+		if b, ok := fn.(*Builtin); ok && b.Source != nil {
+			return b.Source(p, args)
 		}
-		args = append(args, leftVal)
-		return call(fnVal, args)
-	default:
-		fnVal, err := evalExpr(r, env)
-		if err != nil {
-			return nil, err
-		}
-		return call(fnVal, []value.Value{leftVal})
+		return call(fn, args)
 	}
+	return evalExpr(e, env)
 }
 
-func evalIf(x *ast.IfExpr, env *Env) (value.Value, error) {
+// evalPipeInto gives in to the stage right. An ExternalCall reads it as
+// its stdin. Anything else is a function, which gets it as its last
+// argument: `t | where(p)` runs where(p, t). A list function takes it
+// item by item; any other function, one written in kyu included, gets it
+// collected, so it can use its parameter as often as it likes.
+//
+// An error value, such as a command that couldn't be started, is the
+// result of the whole pipe, rather than data for the stages after it.
+// Only echo, which shows things, and kyu functions, which can check, are
+// given one.
+func evalPipeInto(p *pipeline, in value.Value, right ast.Expr, env *Env) (value.Value, error) {
+	_, failed := in.(value.ErrorVal)
+	if x, ok := right.(*ast.ExternalCall); ok {
+		if failed {
+			return in, nil
+		}
+		return runExternal(p, x, in, env)
+	}
+	var fn value.Value
+	var args []value.Value
+	var err error
+	if x, ok := right.(*ast.Call); ok {
+		fn, args, err = evalCallee(x, env)
+	} else {
+		fn, err = evalExpr(right, env)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if b, ok := fn.(*Builtin); ok {
+		if failed && b.Name != "echo" {
+			return in, nil
+		}
+		if b.Stream != nil {
+			items, err := p.items(in, b.Name)
+			if err != nil {
+				return nil, err
+			}
+			return b.Stream(p, items, args)
+		}
+	}
+	if in, err = p.collect(in); err != nil {
+		return nil, err
+	}
+	return call(fn, append(args, in))
+}
+
+func evalIf(x *ast.IfExpr, env *Env, out Output) (value.Value, error) {
 	cond, err := evalExpr(x.Cond, env)
 	if err != nil {
 		return nil, err
 	}
 	if value.Truthy(cond) {
-		return evalBlock(x.Then, NewEnv(env))
+		return evalBlockTo(x.Then, NewEnv(env), out)
 	}
 	if x.Else != nil {
-		return evalBlock(x.Else, NewEnv(env))
+		return evalBlockTo(x.Else, NewEnv(env), out)
 	}
 	return value.Null{}, nil
 }
@@ -527,7 +674,7 @@ func evalWhile(x *ast.WhileExpr, env *Env) (value.Value, error) {
 		if !value.Truthy(cond) {
 			return value.Null{}, nil
 		}
-		_, err = evalBlock(x.Body, NewEnv(env))
+		_, err = evalBlockTo(x.Body, NewEnv(env), discard{})
 		if err != nil {
 			if _, ok := err.(breakSignal); ok {
 				return value.Null{}, nil
@@ -547,6 +694,10 @@ func evalErrCheck(x *ast.ErrCheck, env *Env) (value.Value, error) {
 	if err != nil {
 		return nil, err
 	}
+	return escalate(v)
+}
+
+func escalate(v value.Value) (value.Value, error) {
 	if ev, ok := v.(value.ErrorVal); ok {
 		return nil, fmt.Errorf("%s", ev.Msg)
 	}
@@ -657,17 +808,22 @@ func evalLogical(x *ast.BinaryExpr, env *Env) (value.Value, error) {
 // directly, since a start failure never updates LastExitCode at all),
 // and a process that started but exited non-zero is checked via
 // env.LastExitCode(), which the same evalExpr call just below updated
-// synchronously (runExternalDirect/runExternalViaJob/runExternalFullscreen
+// synchronously (runExternalDirect/startCommand/runExternalFullscreen
 // all set it before returning). This composes correctly across a
 // longer chain (`%cmd1 && %cmd2 && %cmd3`, parsed left-associatively as
 // `(%cmd1 && %cmd2) && %cmd3`) without any special-casing beyond
 // "check whichever operand a given evalLogical call is looking at".
 func evalTruth(e ast.Expr, env *Env) (bool, error) {
-	v, err := evalExpr(e, env)
+	_, isCmd := e.(*ast.ExternalCall)
+	var out Output
+	if isCmd {
+		out = discard{} // only how it ended matters
+	}
+	v, err := evalTo(e, env, out)
 	if err != nil {
 		return false, err
 	}
-	if _, ok := e.(*ast.ExternalCall); ok {
+	if isCmd {
 		if _, isErr := v.(value.ErrorVal); isErr {
 			return false, nil
 		}

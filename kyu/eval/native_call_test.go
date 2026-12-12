@@ -8,7 +8,7 @@ import (
 
 // TestNativeCallExecutesLikePercentCmd confirms bareword syntax reaches
 // the exact same execution path %cmd does -- same job-tracked
-// runExternalViaJob, same value.Bytes stdout result.
+// startCommand, same value.Bytes stdout result.
 func TestNativeCallExecutesLikePercentCmd(t *testing.T) {
 	skipUnlessOnPath(t, "sh")
 	env := jobsEnv(t)

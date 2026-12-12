@@ -44,14 +44,17 @@ import (
 // both, since it's a terminal-owning TUI editor that's also
 // namespace-aware; 9vcs is an ordinary CLI, so it only needs this one.
 //
-// pty_output_limit is how many bytes of output a &pty job keeps (older
-// output is dropped; a terminal session only needs its recent screen),
-// and finished_jobs_limit how many finished jobs stay in /jobs (older
+// job_output_limit is how many bytes of its recent output /jobs keeps for
+// each job (what a pipe or a variable gets is always whole), and
+// finished_jobs_limit how many finished jobs stay in /jobs (older
 // ones leave the listing). 0 means no limit for either. Both are read
 // after every evaluation (kyu/eval's syncJobLimits), so a change takes
 // effect at the next prompt. A config.ky written before these existed
-// doesn't list them, and gets the same defaults (job.DefaultPtyOutputLimit,
+// doesn't list them, and gets the same defaults (job.DefaultOutputLimit,
 // job.DefaultFinishedLimit).
+//
+// transcript_limit is how many lines the TUI's transcript keeps (see
+// replui/transcript.go); older ones are dropped. 0 means no limit.
 //
 // history_mode (see kyu/eval's Env.HistoryAccess, replui/kyurepl.go's
 // historyUnique) controls how the TUI's REPL recall history (Up/Down,
@@ -65,8 +68,9 @@ import (
 const defaultConfig = `fullscreen_programs := ["vim", "vi", "nvim", "emacs", "top", "htop", "less", "man", "ssh", "nano", "mutt", "9ed"]
 native_programs := ["9ed", "9vcs"]
 history_mode := "all"
-pty_output_limit := 1048576
+job_output_limit := 1048576
 finished_jobs_limit := 100
+transcript_limit := 10000
 `
 
 // Dir returns this install's settings directory, ~/.config/9/config —

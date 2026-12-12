@@ -16,6 +16,7 @@ import (
 	"github.com/sandgorgon/9p/server"
 
 	"github.com/sandgorgon/9p/ns"
+	"github.com/sandgorgon/9sh/job"
 	"github.com/sandgorgon/9sh/kyu/ast"
 	"github.com/sandgorgon/9sh/kyu/value"
 )
@@ -271,7 +272,7 @@ func startSubprocessJob(env *Env, label string, argv []string, pty bool) (*value
 		cwdFile.Close()
 	}
 
-	// See runExternalViaJob's identical block: the job protocol's "env"
+	// See startCommand's identical block: the job protocol's "env"
 	// file is already fully wired, this just populates it from /env's
 	// current contents before start.
 	if envVars != nil {
@@ -411,10 +412,11 @@ func evalBackgroundInproc(expr ast.Expr, env *Env) (value.Value, error) {
 		freshRoot.SetOutputSink(func(p []byte) { stdout.Write(p) })
 		var result value.Value
 		var err error
+		out := NewTextOutput(stdout)
 		if closureLit, ok := expr.(*ast.Closure); ok {
-			result, err = callClosure(&ClosureVal{Node: closureLit, Env: jobEnv}, nil)
+			result, err = callClosureTo(&ClosureVal{Node: closureLit, Env: jobEnv}, nil, out)
 		} else {
-			result, err = evalExpr(expr, jobEnv)
+			result, err = evalTo(expr, jobEnv, out)
 		}
 		if err != nil {
 			if ctx.Err() != nil {
@@ -431,6 +433,11 @@ func evalBackgroundInproc(expr ast.Expr, env *Env) (value.Value, error) {
 				text = string(b)
 			}
 			io.WriteString(stdout, text)
+			// This is the value itself, and /jobs is the only place it
+			// goes. A part of it would pass for all of it.
+			if limit := mgr.OutputLimit(); limit > 0 && len(text) > limit {
+				return fmt.Errorf("its value is %d bytes, more than /jobs keeps (job_output_limit is %d): write it to a file in the block instead", len(text), limit)
+			}
 		}
 		return nil
 	})
@@ -454,7 +461,7 @@ func evalBackgroundInproc(expr ast.Expr, env *Env) (value.Value, error) {
 // tree — `@host{}`'s desugaring (see evalAtHost) — rather than the local
 // /jobs, and if so returns a label for the remote: the bare host name for
 // the common /n/<host> mount, the mount path otherwise (`@/mnt/ci{}`).
-// evalBackground and runExternalViaJob don't otherwise know or care that @
+// evalBackground and startCommand don't otherwise know or care that @
 // exists; this is the one place either asks, purely to decide whether a
 // local-side proxy linking record is even applicable.
 func isProxyJobRoot(jobRoot []string) (host string, ok bool) {
@@ -548,7 +555,7 @@ func walkAll(ctx context.Context, root server.File, parts []string) (server.File
 // "stdout"/"stderr" are read-only and kept as raw value.Bytes (not
 // text-decoded/trimmed like argv/env) — the same shape a foreground %cmd
 // already returns, so `(%cmd "x" &) | wait` then `.stdout` matches
-// runExternalDirect/runExternalViaJob's own foreground return value
+// runExternalDirect/startCommand's own foreground return value
 // exactly, just reached via the live record instead of blocking inline.
 func buildJobRecord(ctx context.Context, base server.File) (*value.Record, error) {
 	rec := value.NewRecord()
@@ -593,9 +600,13 @@ func buildJobRecord(ctx context.Context, base server.File) (*value.Record, error
 		case kindJSON:
 			rec.SetBacking(fld.name, &jsonField{ctx: ctx, file: f, blocking: fld.blocking})
 		case kindBytes:
-			rec.SetBacking(fld.name, &bytesField{ctx: ctx, file: f, writable: fld.writable})
+			bf := &bytesField{ctx: ctx, file: f, writable: fld.writable}
+			if fld.readable {
+				bf.job = base
+			}
+			rec.SetBacking(fld.name, bf)
 		default:
-			rec.SetBacking(fld.name, &textField{ctx: ctx, file: f, writable: fld.writable, readable: fld.readable})
+			rec.SetBacking(fld.name, &textField{ctx: ctx, file: f, writable: fld.writable, readable: fld.readable, private: fld.name == "env"})
 		}
 	}
 	return rec, nil
@@ -609,6 +620,7 @@ type textField struct {
 	file     server.File
 	writable bool
 	readable bool
+	private  bool // left out when the record is shown; see DisplayField
 }
 
 func (f *textField) ReadField() (value.Value, error) {
@@ -640,9 +652,16 @@ func (f *textField) WriteField(v value.Value) error {
 // (readable is false), so there's no need to actually hit the file just to
 // render it. A readable field renders exactly like Record's default
 // (Get + String) would, so status/argv/env's display is unchanged.
+//
+// A job's env isn't shown either: environments hold passwords and
+// tokens, and a job record is printed just by starting one with &.
+// j.env still gives it.
 func (f *textField) DisplayField() string {
 	if !f.readable {
 		return "<write-only>"
+	}
+	if f.private {
+		return "<not shown, read it with .env>"
 	}
 	v, err := f.ReadField()
 	if err != nil {
@@ -660,9 +679,24 @@ type bytesField struct {
 	ctx      context.Context
 	file     server.File
 	writable bool // true only for "stdin" -- see buildJobRecord's own comment on that field
+	job      server.File
 }
 
+// ReadField gives a job's output once it has finished: the recent part
+// of it that /jobs keeps. Waiting first, rather than following the
+// output as it comes, means a job printing faster than it can be read
+// doesn't drop what this is about to read.
 func (f *bytesField) ReadField() (value.Value, error) {
+	if f.job != nil {
+		wait, err := openFile(f.ctx, f.job, p9.OREAD, "wait")
+		if err != nil {
+			return nil, err
+		}
+		defer wait.Close()
+		if _, err := readAllFile(f.ctx, wait); err != nil {
+			return nil, err
+		}
+	}
 	b, err := readAllFile(f.ctx, f.file)
 	if err != nil {
 		return nil, err
@@ -670,9 +704,37 @@ func (f *bytesField) ReadField() (value.Value, error) {
 	return value.Bytes(b), nil
 }
 
+// DisplayField implements value.FieldDisplay: showing a running job's
+// record must not wait for the job to finish.
+func (f *bytesField) DisplayField() string {
+	if f.job == nil {
+		return "<write-only>"
+	}
+	status, err := openFile(f.ctx, f.job, p9.OREAD, "status")
+	if err == nil {
+		defer status.Close()
+		var b []byte
+		var st jobWaitStatus
+		if b, err = readAllFile(f.ctx, status); err == nil {
+			err = json.Unmarshal(b, &st)
+		}
+		if err == nil && !job.State(st.State).Terminal() {
+			return "<blocks until done>"
+		}
+	}
+	if err != nil {
+		return "error: " + err.Error()
+	}
+	v, err := f.ReadField()
+	if err != nil {
+		return "error: " + err.Error()
+	}
+	return v.String()
+}
+
 // WriteField writes v's raw bytes (renderForExternal's conversion --
 // the same one a foreground %cmd's own piped-in stdin already uses, see
-// runExternalViaJob) at offset 0 each call, exactly like argv/env/cwd's
+// startCommand) at offset 0 each call, exactly like argv/env/cwd's
 // textField: a small value written once, not an append-only stream.
 func (f *bytesField) WriteField(v value.Value) error {
 	if !f.writable {

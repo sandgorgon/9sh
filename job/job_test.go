@@ -297,7 +297,7 @@ func TestSetCwdRejectsAfterStart(t *testing.T) {
 // StateFailed — a nonzero exit is ordinary process output, not a
 // job-control failure. StateFailed is reserved for a job that never
 // got to run at all. This matters beyond job's own semantics: kyu's
-// %cmd (kyu/eval/external.go's runExternalViaJob) treats StateFailed
+// %cmd (kyu/eval/external.go's startCommand) treats StateFailed
 // specifically as an in-stream ErrorVal, so misclassifying a plain
 // nonzero exit as failed would make ordinary shell exit codes look
 // like %cmd itself broke.

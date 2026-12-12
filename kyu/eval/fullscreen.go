@@ -60,7 +60,7 @@ func programName(name string) string {
 // that are themselves namespace-aware (9ed is the first), callable
 // bareword with no % sigil (see kyu/parser's IsNativeProgram-threaded
 // parseNativeCall) and given transparent checkout instead of %cmd's
-// ordinary namespace-only-Path error (see runExternalViaJob/
+// ordinary namespace-only-Path error (see startCommand/
 // runExternalDirect in external.go).
 //
 // An existing identifier always wins silently: name must not already
@@ -159,7 +159,7 @@ func writeBackCheckouts(name string, checkouts []checkoutEntry) *value.ErrorVal 
 // sensible way to hand piped bytes to a program that's about to own the
 // real terminal's stdin for interactive keyboard input.
 //
-// Unlike runExternalDirect/runExternalViaJob, this never goes through
+// Unlike runExternalDirect/startCommand, this never goes through
 // /jobs at all (see the design's v1 scope note) -- parity with the
 // $cmd it supersedes, which never had /jobs visibility either.
 //

@@ -83,11 +83,13 @@ type Status struct {
 	Detached bool     `json:"detached,omitempty"`
 	Pty      bool     `json:"pty,omitempty"`
 	// OutputStart is the offset of the oldest stdout byte still kept:
-	// 0 unless pty_output_limit has dropped some (see growBuf).
-	OutputStart int64     `json:"output_start"`
-	Cwd         string    `json:"cwd,omitempty"`
-	StartedAt   time.Time `json:"started_at,omitzero"`
-	FinishedAt  time.Time `json:"finished_at,omitzero"`
+	// 0 unless job_output_limit has dropped some (see growBuf).
+	OutputStart int64 `json:"output_start"`
+	// ErrorStart is OutputStart for stderr.
+	ErrorStart int64     `json:"error_start"`
+	Cwd        string    `json:"cwd,omitempty"`
+	StartedAt  time.Time `json:"started_at,omitzero"`
+	FinishedAt time.Time `json:"finished_at,omitzero"`
 }
 
 type Job struct {
@@ -116,6 +118,9 @@ type Job struct {
 	stdout *growBuf
 	stderr *growBuf
 	events *growBuf
+
+	pipes          *outputPipes // a started plain subprocess's
+	capOut, capErr *captureBuf  // set in capture mode; see capture.go
 
 	waitCh chan struct{}
 	cancel context.CancelFunc
@@ -150,7 +155,7 @@ func (j *Job) Status() Status {
 		Argv: append([]string(nil), j.argv...),
 		Pid:  j.pid, ExitCode: j.exitCode, Signal: j.lastSignal, Err: j.errMsg, Detached: j.detached,
 		Pty: j.usePty, Cwd: j.cwd, StartedAt: j.startedAt, FinishedAt: j.finishedAt,
-		OutputStart: j.stdout.Start(),
+		OutputStart: j.stdout.Start(), ErrorStart: j.stderr.Start(),
 	}
 }
 
@@ -290,7 +295,7 @@ var signalByName = map[string]syscall.Signal{
 	"KILL": syscall.SIGKILL, "STOP": syscall.SIGSTOP, "CONT": syscall.SIGCONT,
 	"USR1": syscall.SIGUSR1, "USR2": syscall.SIGUSR2, "QUIT": syscall.SIGQUIT,
 	// WINCH asks a pty job's programs to redraw (attach() sends it when
-	// joining a stream whose start was dropped; see pty_output_limit).
+	// joining a stream whose start was dropped; see job_output_limit).
 	"WINCH": syscall.SIGWINCH,
 }
 
@@ -331,6 +336,8 @@ func (j *Job) Ctl(cmd string) error {
 		return j.setPriority(n)
 	case "pty":
 		return j.SetPty()
+	case "capture":
+		return j.SetCapture()
 	case "resize":
 		if len(fields) != 3 {
 			return errors.New("ctl: resize: expected a row count and a column count")
@@ -372,6 +379,7 @@ func (j *Job) start() error {
 	j.startedAt = time.Now()
 	usePty := j.usePty // fixed by now: SetPty only succeeds while state == StatePending, checked under this same lock above
 	j.mu.Unlock()
+	j.setOutputLimit(j.mgr.OutputLimit())
 	j.appendEvent()
 
 	switch j.kind {
@@ -394,6 +402,13 @@ func (j *Job) start() error {
 	default:
 		return fmt.Errorf("job %d: unknown kind %q", j.ID, j.kind)
 	}
+}
+
+// setOutputLimit sets how much of stdout, and of stderr, stays readable
+// in /jobs.
+func (j *Job) setOutputLimit(n int) {
+	j.stdout.setLimit(n)
+	j.stderr.setLimit(n)
 }
 
 func (j *Job) startSubprocess(ctx context.Context) error {
@@ -425,24 +440,35 @@ func (j *Job) startSubprocess(ctx context.Context) error {
 		cmd.Err = nil
 	}
 	cmd.Dir = cwd
-	cmd.Stdin = j.stdinR
-	cmd.Stdout = j.stdout
-	cmd.Stderr = j.stderr
+	if err := j.connectStdin(cmd); err != nil {
+		j.finish(StateFailed, nil, "", err.Error())
+		return nil
+	}
+	pipes, err := j.connectOutput(cmd)
+	if err != nil {
+		j.finish(StateFailed, nil, "", err.Error())
+		return nil
+	}
 	// CommandContext kills the process on ctx cancellation (our `kill`
 	// ctl command), so no separate signal-on-cancel wiring is needed.
 
 	if err := cmd.Start(); err != nil {
+		pipes.close()
 		j.finish(StateFailed, nil, "", err.Error())
 		return nil // the failure is job status, not a ctl-command error
 	}
+	pipes.start()
 	j.mu.Lock()
+	j.pipes = pipes
 	j.pid = cmd.Process.Pid
 	j.proc = cmd
 	j.mu.Unlock()
 	j.appendEvent()
 
 	go func() {
-		j.finishFromExec(cmd.Wait())
+		err := cmd.Wait()
+		pipes.wait()
+		j.finishFromExec(err)
 	}()
 	return nil
 }
@@ -499,7 +525,6 @@ func (j *Job) startSubprocessPty(ctx context.Context) error {
 	j.proc = cmd
 	j.ptyMaster = master
 	j.mu.Unlock()
-	j.stdout.setLimit(j.mgr.PtyOutputLimit())
 	j.appendEvent()
 
 	copyDone := make(chan struct{})
@@ -602,11 +627,24 @@ func (j *Job) finish(state State, exitCode *int, signal, errMsg string) {
 
 	close(j.waitCh)
 	j.appendEvent()
+	// Nothing reads stdin anymore: without this, whoever is still writing
+	// to it (a command can end before reading all its input) would block
+	// forever.
+	j.stdinR.Close()
+	j.closeOutput()
+	j.notifyFinished()
+	j.mgr.pruneFinished()
+}
+
+// closeOutput ends every output stream: no more will come.
+func (j *Job) closeOutput() {
 	j.stdout.Close()
 	j.stderr.Close()
 	j.events.Close()
-	j.notifyFinished()
-	j.mgr.pruneFinished()
+	if out, errOut := j.captures(); out != nil {
+		out.close()
+		errOut.close()
+	}
 }
 
 func (j *Job) kill() error {
@@ -622,16 +660,20 @@ func (j *Job) kill() error {
 		j.mu.Unlock()
 		close(j.waitCh)
 		j.appendEvent()
-		j.stdout.Close()
-		j.stderr.Close()
-		j.events.Close()
+		j.stdinR.Close()
+		j.closeOutput()
 		j.notifyFinished()
 		j.mgr.pruneFinished()
 		return nil
 	}
 	j.killed = true
-	cancel := j.cancel
+	cancel, pipes := j.cancel, j.pipes
 	j.mu.Unlock()
+	// A write waiting for the reader would keep the job from ending.
+	j.releaseCaptures(nil)
+	if pipes != nil {
+		pipes.abandon()
+	}
 	if cancel != nil {
 		cancel()
 	}
@@ -703,17 +745,17 @@ type Manager struct {
 	jobs     map[int]*Job
 	onFinish func(Status)
 
-	ptyOutputLimit int // bytes of stdout a pty job keeps; 0 = no limit
-	finishedLimit  int // finished jobs kept in /jobs; 0 = no limit
-	now            func() time.Time
+	outputLimit   int // recent bytes of stdout, and of stderr, a job keeps; 0 = no limit
+	finishedLimit int // finished jobs kept in /jobs; 0 = no limit
+	now           func() time.Time
 }
 
 // Defaults for the two limits, used until SetLimits says otherwise (kyu's
-// pty_output_limit and finished_jobs_limit; see kyu/eval's
+// job_output_limit and finished_jobs_limit; see kyu/eval's
 // syncJobLimits).
 const (
-	DefaultPtyOutputLimit = 1 << 20 // 1 MiB: plenty to redraw a screen on re-attach
-	DefaultFinishedLimit  = 100
+	DefaultOutputLimit   = 1 << 20 // 1 MiB: plenty to look at, or to redraw a screen on re-attach
+	DefaultFinishedLimit = 100
 )
 
 // finishedGrace is how long a finished job is kept regardless of
@@ -724,45 +766,45 @@ const finishedGrace = time.Minute
 
 func NewManager() *Manager {
 	return &Manager{
-		jobs:           map[int]*Job{},
-		ptyOutputLimit: DefaultPtyOutputLimit,
-		finishedLimit:  DefaultFinishedLimit,
-		now:            time.Now,
+		jobs:          map[int]*Job{},
+		outputLimit:   DefaultOutputLimit,
+		finishedLimit: DefaultFinishedLimit,
+		now:           time.Now,
 	}
 }
 
-// SetLimits sets how much stdout a pty job keeps (bytes) and how many
-// finished jobs stay in /jobs; 0 means no limit, a negative value is
-// treated as 0. A running pty job's buffer follows a changed output
-// limit at once, and finished jobs over the new count go now.
-func (m *Manager) SetLimits(ptyOutput, finished int) {
+// SetLimits sets how much recent output a job keeps (bytes of stdout,
+// and of stderr) and how many finished jobs stay in /jobs; 0 means no
+// limit, a negative value is treated as 0. Running jobs follow a changed
+// output limit at once, and finished jobs over the new count go now.
+func (m *Manager) SetLimits(output, finished int) {
 	m.mu.Lock()
-	changed := m.ptyOutputLimit != max(ptyOutput, 0)
-	m.ptyOutputLimit = max(ptyOutput, 0)
+	changed := m.outputLimit != max(output, 0)
+	m.outputLimit = max(output, 0)
 	m.finishedLimit = max(finished, 0)
-	var ptyJobs []*Job
+	var jobs []*Job
 	if changed {
 		for _, j := range m.jobs {
-			ptyJobs = append(ptyJobs, j)
+			jobs = append(jobs, j)
 		}
 	}
 	m.mu.Unlock()
-	for _, j := range ptyJobs {
+	for _, j := range jobs {
 		j.mu.Lock()
-		running := j.ptyMaster != nil && !j.state.Terminal()
+		running := j.state != StatePending && !j.state.Terminal()
 		j.mu.Unlock()
 		if running {
-			j.stdout.setLimit(max(ptyOutput, 0))
+			j.setOutputLimit(max(output, 0))
 		}
 	}
 	m.pruneFinished()
 }
 
-// PtyOutputLimit is the current pty output limit (see SetLimits).
-func (m *Manager) PtyOutputLimit() int {
+// OutputLimit is the current output limit (see SetLimits).
+func (m *Manager) OutputLimit() int {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.ptyOutputLimit
+	return m.outputLimit
 }
 
 // FinishedLimit is the current finished-job limit (see SetLimits).

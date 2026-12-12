@@ -972,7 +972,7 @@ func TestExternalCallBadCommand(t *testing.T) {
 // TestPassthroughInheritsRealStdio locks in a fullscreen %cmd's whole
 // reason for taking a different path than an ordinary one: unlike %cmd
 // (always job-tracked, output buffered into a growBuf and only returned
-// after the job finishes — see runExternalViaJob), a fullscreen %cmd
+// after the job finishes — see startCommand), a fullscreen %cmd
 // outside the TUI connects the subprocess directly to 9sh's own
 // stdout/stderr, with no job created at all.
 func TestPassthroughInheritsRealStdio(t *testing.T) {
@@ -1764,7 +1764,7 @@ func TestForegroundExternalCallBadCommandStillErrorVal(t *testing.T) {
 // subprocess's stderr into its own growBuf (same as stdout), so unlike
 // the no-namespace direct-exec fallback (which wires cmd.Stderr =
 // os.Stderr live), the job-routed path has to explicitly read it back
-// and forward it after the job finishes -- see runExternalViaJob.
+// and forward it after the job finishes -- see startCommand.
 func TestCdBadPathIsErrorVal(t *testing.T) {
 	env := jobsEnv(t)
 	v := runEnv(t, `cd("/this/path/does/not/exist/anywhere")`, env)

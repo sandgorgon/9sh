@@ -24,6 +24,10 @@ mostly works, and reports from real Mac hardware are welcome.
   CHANGELOG's `[Unreleased]` section and sets the version in the
   README's Status section, then an annotated tag `vX.Y.Z` on `master`,
   which builds the binaries and publishes the release.
+- To try a big change on real machines first, tag a release candidate,
+  `vX.Y.Z-rc.N`, on any branch. It is built and published the same way,
+  but as a pre-release: the last full release stays the latest for everyone
+  else. It needs no "Prepare" pull request.
 
 <!-- 9-release-policy:start (the same text is in every 9-family CONTRIBUTING; edit all of them together) -->
 ## When to release
@@ -49,9 +53,11 @@ the people who install it:
 - **Check what users will see.** A change to how something looks is
   checked on screen, in both light and dark terminals, before its
   release, not only by tests.
-- **After a release,** update the tested set of versions in the README's
-  "The 9 family" section (in every repository) and 9ramfs's end-to-end
-  test pins, and run those tests.
+- **After a release,** update the versions in 9ramfs's `e2e/go.mod` and
+  run its end-to-end tests. That file is the one record of which versions
+  were tested together, so don't repeat them in a README.
+- **Say when a release needs a newer sibling,** in its CHANGELOG entry:
+  which one, and from what version.
 <!-- 9-release-policy:end -->
 
 ## Before you send a pull request

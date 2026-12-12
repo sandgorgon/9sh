@@ -69,7 +69,7 @@ type Env struct {
 // instead of it being written to the real os.Stderr — see
 // SetExternalOutputSink's doc comment for why this exists. Stdout isn't
 // routed through this: it's already returned as the call's own
-// value.Bytes result (runExternalViaJob/runExternalDirect), displayed by
+// value.Bytes result (startCommand/runExternalDirect), displayed by
 // whichever caller printed that result at a controlled point, never
 // written to the real fd mid-evaluation — stderr is the only one of the
 // two with nowhere else to go today.
@@ -253,7 +253,7 @@ func (e *Env) WrapAccess() *WrapAccess {
 	return root.wrapAccess
 }
 
-// SetProxyRecorder configures the hook evalBackground/runExternalViaJob
+// SetProxyRecorder configures the hook evalBackground/startCommand
 // call when a job runs against a remote (`@host{}`-scoped) JobRoot — see
 // cmd/9sh's bootstrap. Only meaningful set once, on the root Env; nil
 // (the default) means proxy jobs simply aren't recorded, matching how
@@ -358,7 +358,7 @@ func (e *Env) AttachHandler() AttachHandlerFunc {
 }
 
 // SetExternalOutputSink registers where a foreground %cmd's captured
-// stderr goes, process-wide like the namespace. runExternalViaJob/
+// stderr goes, process-wide like the namespace. startCommand/
 // runExternalDirect (external.go) write it directly to os.Stderr by
 // default (nil sink, the zero value) — correct outside the TUI (the
 // plain line REPL, script mode: nothing else owns the terminal, so
@@ -372,7 +372,7 @@ func (e *Env) AttachHandler() AttachHandlerFunc {
 // results into: replui owns the screen via a diffed cell renderer, and
 // a raw write to the real fd desyncs that renderer's own "what's on
 // screen" bookkeeping from reality — a real, previously-shipped bug
-// (os.Stderr.Write(errOut) in runExternalViaJob), not a hypothetical
+// (os.Stderr.Write(errOut) in startCommand), not a hypothetical
 // one.
 func (e *Env) SetExternalOutputSink(fn ExternalOutputSinkFunc) {
 	root := e.root()
@@ -415,7 +415,7 @@ func (e *Env) Cwd() string {
 
 // SetInterruptHandler registers the function a Ctrl-C should call to
 // interrupt whatever foreground %cmd is currently running — process-wide
-// like the namespace. Callers (runExternalViaJob, runExternalDirect,
+// like the namespace. Callers (startCommand, runExternalDirect,
 // runExternalFullscreen's direct-stdio path) set this once their
 // subprocess has actually started and clear it (nil) once it returns,
 // via defer, so a signal arriving before start or after completion is
@@ -453,7 +453,7 @@ func (e *Env) InterruptHandler() func() {
 // `$?` syntax (kyu has no `$`-prefixed syntax at all). Process-wide
 // like the namespace, updated only by a foreground external-command
 // call that actually ran to completion (runExternalDirect,
-// runExternalViaJob, runExternalFullscreen) — never by an ordinary kyu
+// startCommand, runExternalFullscreen) — never by an ordinary kyu
 // expression, a backgrounded %cmd&, or a failed-to-start process (that
 // case is already visible as an ErrorVal at the call site, and has no
 // real exit code to report). A background job's exit code is already
@@ -480,7 +480,7 @@ func (e *Env) LastExitCode() *int {
 // ["jobs"] normally, or <mount>/jobs (["n", host, "jobs"] for `@host`)
 // inside an `@ ... { ... }` block (see evalAtHost), searching outward through parents the same way
 // Get does. This is how `@host{}` desugars to "no separate remote-job
-// protocol" per the design doc: evalBackground and runExternalViaJob
+// protocol" per the design doc: evalBackground and startCommand
 // don't know they're running inside an @host block at all, they just ask
 // for the current job root.
 func (e *Env) JobRoot() []string {

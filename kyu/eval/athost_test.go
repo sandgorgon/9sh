@@ -232,7 +232,7 @@ func setupAtHostTestPeerWith(t *testing.T, peer func(*ns.Namespace)) *Env {
 }
 
 // TestAtHostRecordsLocalProxyLinkingRecordSync exercises the foreground
-// (%cmd, no &) path: runExternalViaJob already blocks on the remote
+// (%cmd, no &) path: startCommand already blocks on the remote
 // job's wait file, so it can report the proxy recorder synchronously
 // with the real terminal status in hand — see external.go's call to
 // isProxyJobRoot/ProxyRecorder.

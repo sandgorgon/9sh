@@ -8,6 +8,7 @@ import (
 	"io"
 	"strconv"
 	"strings"
+	"sync"
 
 	p9 "github.com/sandgorgon/9p"
 	"github.com/sandgorgon/9p/server"
@@ -26,11 +27,15 @@ const (
 var fileOffset = map[string]uint64{
 	"ctl": 1, "status": 2, "events": 3, "wait": 4,
 	"argv": 5, "env": 6, "stdin": 7, "stdout": 8, "stderr": 9, "cwd": 10,
+	"capture": 11, "capture_err": 12,
 }
 
+// childNames is what listing a job's directory shows. capture and
+// capture_err can be opened by name but aren't listed: they have one
+// reader, and something walking the tree must not become it.
 var childNames = []string{"ctl", "status", "events", "wait", "argv", "env", "stdin", "stdout", "stderr", "cwd"}
 
-// The *20 stride (not *10) leaves headroom past today's 10 offsets for a
+// The *20 stride (not *10) leaves headroom past today's 12 offsets for a
 // future field without another cross-cutting stride bump.
 func jobDirPath(id int) uint64 { return qidJobBase + uint64(id)*20 }
 
@@ -249,6 +254,9 @@ func (f *jobDirFile) Walk(ctx context.Context, name string) (server.File, error)
 	case "stderr":
 		base.mode = 0444
 		return &streamFile{baseFile: base, buf: j.stderr}, nil
+	case "capture", "capture_err":
+		base.mode = 0400
+		return &captureFile{baseFile: base, job: j, stderr: name == "capture_err"}, nil
 	}
 	return nil, fmt.Errorf("jobfs: %s: no such file", name)
 }
@@ -305,13 +313,22 @@ func (f *ctlFile) Write(ctx context.Context, offset int64, p []byte) (int, error
 type statusFile struct {
 	baseFile
 	job *Job
+
+	mu       sync.Mutex
+	snapshot []byte
 }
 
-// Read re-marshals the job's current status on every call — "a single
-// live NRF record, re-read fresh each access" per the design doc.
+// Read gives the job's status as it was at the last read from offset 0:
+// fresh each time the file is read from its start, but never a mix of
+// two when it changes between the reads of one pass.
 func (f *statusFile) Read(ctx context.Context, offset int64, p []byte) (int, error) {
-	b, _ := json.Marshal(f.job.Status())
-	b = append(b, '\n')
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if offset == 0 || f.snapshot == nil {
+		b, _ := json.Marshal(f.job.Status())
+		f.snapshot = append(b, '\n')
+	}
+	b := f.snapshot
 	if offset >= int64(len(b)) {
 		return 0, io.EOF
 	}
@@ -428,14 +445,36 @@ func (f *stdinFile) Write(ctx context.Context, offset int64, p []byte) (int, err
 }
 func (f *stdinFile) Close() error { return f.job.closeStdin() }
 
-// streamFile is stdout/stderr/events: a growBuf exposed as-is.
+// streamFile is stdout/stderr/events: a growBuf, with one difference.
+// Once the oldest output has been dropped, a read at offset 0 starts at
+// the oldest byte still kept, and the reads after it count from there,
+// so reading the file from its start (cat, 9mux, j.stdout) gives the
+// recent output rather than an error. A reader that starts elsewhere
+// (attach, at status's output_start) uses the stream's own offsets.
 type streamFile struct {
 	baseFile
 	buf *growBuf
+
+	mu    sync.Mutex
+	shift int64 // stream offset of this reader's offset 0
 }
 
 func (f *streamFile) Read(ctx context.Context, offset int64, p []byte) (int, error) {
-	return f.buf.Read(ctx, offset, p)
+	f.mu.Lock()
+	if offset == 0 {
+		f.shift = f.buf.Start()
+	}
+	shift := f.shift
+	f.mu.Unlock()
+	n, err := f.buf.Read(ctx, offset+shift, p)
+	var dropped *DroppedError
+	if errors.As(err, &dropped) {
+		// It fell behind. The error gives a stream offset to go on from.
+		f.mu.Lock()
+		f.shift = 0
+		f.mu.Unlock()
+	}
+	return n, err
 }
 func (f *streamFile) Write(ctx context.Context, offset int64, p []byte) (int, error) {
 	return 0, fmt.Errorf("jobfs: %s: read-only", f.name)

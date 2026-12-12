@@ -4,7 +4,7 @@ New to 9sh? The [guide](../docs/guide.md) teaches it step by step; these
 scripts are for seeing one feature area at a time, and the
 [reference](../docs/reference.md) lists every builtin.
 
-Thirteen runnable `.ky` scripts, one feature area each, verified against
+Fourteen runnable `.ky` scripts, one feature area each, verified against
 the real binary (not just written prose). Run any of them directly:
 
 ```
@@ -26,6 +26,7 @@ the real binary (not just written prose). Run any of them directly:
 | `11_pty_jobs_and_attach.ky` | `&pty`, `status.pty`, `ctl resize`, a `&pty` job's writable `stdin` field — plus, in a comment at the bottom (not run by the script, see below), how to try `attach(job)` yourself and detach with Enter `~.` |
 | `12_host_paths.ky` | `host_path()`: a namespace `Path` back to a real OS path `String`, through a `dir()` bind and a path-bind, and handed to a real `%cmd` |
 | `13_echo_and_shorthand.ky` | `echo` (printing as a script runs), `_` for a block's one argument, nested blocks |
+| `14_streaming_pipes.ky` | Pipes as they run: endless commands, text as lines, `lines`, what stops early, how stages interleave |
 
 ## Important: script mode only prints the *last* expression (and what it echoes)
 

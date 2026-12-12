@@ -253,7 +253,7 @@ func TestFullscreenAttachRendersTerminalAndRestoresOnExit(t *testing.T) {
 // real interrupt handler and end it well before it would finish on its
 // own -- see kyurepl.go's busy/submit/evaluate/TakePendingMsg doc
 // comments for the mechanism (Env.InterruptHandler, already wired by
-// runExternalDirect/runExternalViaJob for every foreground %cmd; the
+// runExternalDirect/startCommand for every foreground %cmd; the
 // only thing that was ever missing was the TUI actually calling it).
 // `sleep 20` is run with a nil namespace (Namespace() == nil), so this
 // exercises runExternalDirect's interrupt handler specifically -- the

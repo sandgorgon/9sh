@@ -62,7 +62,7 @@ type jobPtyFiles struct {
 	status    server.File // nil in unit tests with fake files
 
 	// redraw: the view starts after output the job dropped (see
-	// pty_output_limit), so the first Resize also asks the program to
+	// job_output_limit), so the first Resize also asks the program to
 	// redraw (SIGWINCH): the kept tail can start mid-screen.
 	redraw     bool
 	redrawOnce sync.Once
@@ -136,7 +136,7 @@ func jobPtyFilesFor(rec *value.Record, escapes bool) (*jobPtyFiles, error) {
 	}
 	files := newJobPtyFiles(stdinF.ctx, stdinF.file, stdoutF.file, ctlF.file, escapes)
 	files.status = statusF.file
-	// Start at the oldest kept byte: with pty_output_limit, the ones
+	// Start at the oldest kept byte: with job_output_limit, the ones
 	// before it are gone.
 	if v, ok := status.Get("output_start"); ok {
 		if n, ok := v.(value.Int); ok && n > 0 {
@@ -217,7 +217,7 @@ func (f *jobPtyFiles) readOutput() {
 			}
 		}
 		if err != nil {
-			// Fell behind a pty_output_limit trim (the job printed more
+			// Fell behind a job_output_limit trim (the job printed more
 			// than the limit faster than it reached us): skip to the
 			// oldest kept byte instead of ending. Only forward, so this
 			// can't loop.

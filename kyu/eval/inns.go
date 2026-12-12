@@ -26,12 +26,12 @@ import (
 // block's last value. A block that never touches the namespace costs a
 // tree copy for nothing, which is cheap: it's the bind tree, not the
 // files.
-func evalInNS(x *ast.InNS, env *Env) (value.Value, error) {
+func evalInNS(x *ast.InNS, env *Env, out Output) (value.Value, error) {
 	namespace := env.Namespace()
 	if namespace == nil {
 		return nil, fmt.Errorf("in_ns: no namespace attached to this environment")
 	}
 	prev := env.SwapNamespace(namespace.Clone())
 	defer env.SwapNamespace(prev)
-	return evalBlock(x.Body, NewEnv(env))
+	return evalBlockTo(x.Body, NewEnv(env), out)
 }
